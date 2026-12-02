@@ -67,6 +67,11 @@ def bitcomet_save_folders(save_folder):
 
 
 @pytest.fixture
+def device_id_file(tmp_path):
+    return tmp_path / "bitcomet-device-id"
+
+
+@pytest.fixture
 def fake(bitcomet_save_folders):
     from fake_bitcomet import FakeBitComet
 

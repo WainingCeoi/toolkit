@@ -112,9 +112,12 @@ def test_read_credentials_reports_an_unusable_config(tmp_path, config, detail):
 
 # --- TRANSPORT ---
 @pytest.fixture
-def client(fake):
+def client(fake, device_id_file):
     api = BitCometClient(
-        base_url=fake.url, username=fake.username, password=fake.password
+        base_url=fake.url,
+        username=fake.username,
+        password=fake.password,
+        device_id_file=device_id_file,
     )
     try:
         yield api
@@ -122,8 +125,13 @@ def client(fake):
         api.close()
 
 
-def test_client_never_routes_loopback_through_a_proxy():
-    api = BitCometClient(base_url="http://127.0.0.1:19377", username="u", password="p")
+def test_client_never_routes_loopback_through_a_proxy(device_id_file):
+    api = BitCometClient(
+        base_url="http://127.0.0.1:19377",
+        username="u",
+        password="p",
+        device_id_file=device_id_file,
+    )
     try:
         assert api._session.trust_env is False
     finally:
@@ -136,7 +144,7 @@ def test_client_never_routes_loopback_through_a_proxy():
     ids=["non-json", "http-error", "unreachable"],
 )
 def test_transport_failure_becomes_an_error_or_unavailable_probe(
-    monkeypatch, refusing_loopback_url, status, detail
+    monkeypatch, refusing_loopback_url, status, detail, device_id_file
 ):
     class FailedResponse:
         status_code = status
@@ -150,7 +158,11 @@ def test_transport_failure_becomes_an_error_or_unavailable_probe(
             raise ValueError("invalid JSON")
 
     api = BitCometClient(
-        base_url=refusing_loopback_url, username="u", password="p", timeout=0.5
+        base_url=refusing_loopback_url,
+        username="u",
+        password="p",
+        timeout=0.5,
+        device_id_file=device_id_file,
     )
     try:
         if status is not None:
@@ -216,9 +228,9 @@ def test_threads_starting_together_share_one_handshake(fake, client):
 def test_task_ids_go_out_as_strings(fake, client):
     task_id = int(fake.add_task("A", SAMPLE_FILES))
 
-    client.action(task_id, "start")
+    client.start(task_id)
     client.set_priority(task_id, [1], "high")
-    client.delete([task_id], delete_files=False)
+    client.delete([task_id])
 
     assert fake.deleted == [(str(task_id), False)]
 
@@ -228,8 +240,8 @@ def test_task_list_hands_back_string_ids(fake, client):
     (task,) = client.task_list()
 
     assert task["task_id"] == seeded
-    client.action([task["task_id"]], "stop")
-    assert fake.tasks[seeded]["status"] == "stopped"
+    client.start([task["task_id"]])
+    assert fake.tasks[seeded]["status"] == "running"
 
 
 def test_add_returns_a_string_task_id_despite_the_lowercase_ok(
@@ -311,20 +323,10 @@ def test_ensure_save_folder_does_not_re_register_a_known_one(fake, client, save_
 # --- CONTROL ---
 def test_starting_an_already_running_task_is_not_an_error(fake, client):
     task_id = fake.add_task("A", SAMPLE_FILES)
-    client.action([task_id], "start")
+    client.start([task_id])
 
-    client.action([task_id], "start")
+    client.start([task_id])
     assert fake.tasks[task_id]["status"] == "running"
-
-
-def test_delete_files_selects_delete_all(fake, client):
-    keep, wipe = fake.add_task("A", SAMPLE_FILES), fake.add_task("B", SAMPLE_FILES)
-
-    client.delete([keep], delete_files=False)
-    client.delete([wipe], delete_files=True)
-
-    assert fake.deleted == [(keep, False), (wipe, True)]
-    assert fake.tasks == {}
 
 
 def test_the_size_cap_is_read_from_bitcomet_not_hardcoded(fake, client, save_folder):

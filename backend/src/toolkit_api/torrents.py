@@ -13,12 +13,7 @@ from toolkit_engine.bitcomet import (
     BitCometError,
 )
 from toolkit_engine.filetypes import categorize
-from toolkit_engine.torrent import (
-    TorrentFile,
-    format_selection,
-    parse_magnet,
-    parse_torrent,
-)
+from toolkit_engine.torrent import TorrentFile, parse_magnet, parse_torrent
 
 # The frontend mirrors this string; expanduser() happens at the filesystem.
 DEFAULT_SAVE_DIR = "~/Downloads"
@@ -234,14 +229,15 @@ class TorrentManager:
                 f"this torrent has no file {', '.join(str(index) for index in unknown)}"
             )
 
-        format_selection(selected)  # raises on an empty selection
+        if not chosen:
+            raise ValueError("a torrent must download at least one file")
 
         # Deselect first: a partial failure then downloads too little, never too much.
         unwanted = sorted(known - chosen)
         if unwanted:
             self.client.set_priority(task_id, unwanted, DESELECTED)
         self.client.set_priority(task_id, sorted(chosen), SELECTED)
-        self.client.action(task_id, "start")
+        self.client.start(task_id)
 
         self._watching.pop(infohash, None)
         self._staged.discard(infohash)
@@ -259,7 +255,7 @@ class TorrentManager:
             return
         task = self._task_for(infohash)
         if task is not None:
-            self.client.delete(task["task_id"], delete_files=False)
+            self.client.delete(task["task_id"])
         self._staged.discard(infohash)
 
     def close(self) -> None:

@@ -24,10 +24,13 @@ def bitcomet_save_folders():
 
 
 @pytest.fixture
-def remote(fake):
+def remote(fake, device_id_file):
     """A client pointed at the fake, but treated as a machine on the LAN."""
     client = BitCometClient(
-        base_url=fake.url, username=fake.username, password=fake.password
+        base_url=fake.url,
+        username=fake.username,
+        password=fake.password,
+        device_id_file=device_id_file,
     )
     client.is_local = False
     try:
@@ -68,9 +71,13 @@ def test_normalize_base_url_accepts_what_people_type(typed, expected):
         ("http://me:secret@nas.local:19377", "fields for them"),
     ],
 )
-def test_client_refuses_invalid_addresses_with_a_reason(typed, fragment):
+def test_client_refuses_invalid_addresses_with_a_reason(
+    typed, fragment, device_id_file
+):
     with pytest.raises(BitCometError) as caught:
-        BitCometClient(base_url=typed, username="u", password="p").close()
+        BitCometClient(
+            base_url=typed, username="u", password="p", device_id_file=device_id_file
+        ).close()
     assert fragment in str(caught.value)
 
 
@@ -87,12 +94,19 @@ def test_is_local_host(host, local):
     assert is_local_host(host) is local
 
 
-def test_client_reads_its_own_locality_from_the_address(fake):
-    client = BitCometClient(base_url=fake.url, username="u", password="p")
+def test_client_reads_its_own_locality_from_the_address(fake, device_id_file):
+    client = BitCometClient(
+        base_url=fake.url, username="u", password="p", device_id_file=device_id_file
+    )
     assert client.is_local is True
     client.close()
 
-    remote = BitCometClient(base_url="nas.local:19377", username="u", password="p")
+    remote = BitCometClient(
+        base_url="nas.local:19377",
+        username="u",
+        password="p",
+        device_id_file=device_id_file,
+    )
     assert remote.is_local is False
     assert remote.base_url == "http://nas.local:19377"
     remote.close()

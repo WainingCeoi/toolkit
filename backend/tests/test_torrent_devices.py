@@ -32,7 +32,7 @@ def local_is_the_fake(fake, tmp_path, monkeypatch):
         bitcomet.BitCometClient,
         "from_config",
         classmethod(
-            lambda cls, path=None, timeout=10.0, device_id_file=None: cls(
+            lambda cls, path=None, timeout=10.0, *, device_id_file: cls(
                 base_url=fake.url,
                 username=fake.username,
                 password=fake.password,
@@ -245,9 +245,12 @@ def test_device_routes_report_a_missing_book_rather_than_crashing(app_state):
 
 # --- handover to a remote device ---
 @pytest.fixture
-def remote_torrent_client(app_state, fake, tmp_path):
+def remote_torrent_client(app_state, fake, tmp_path, device_id_file):
     remote_client = BitCometClient(
-        base_url=fake.url, username=fake.username, password=fake.password
+        base_url=fake.url,
+        username=fake.username,
+        password=fake.password,
+        device_id_file=device_id_file,
     )
     # The fake binds loopback only, so mark it remote by hand.
     remote_client.is_local = False

@@ -34,9 +34,12 @@ def sample_torrent():
 
 
 @pytest.fixture
-def torrent_client(app_state, fake, save_folder):
+def torrent_client(app_state, fake, save_folder, device_id_file):
     client = BitCometClient(
-        base_url=fake.url, username=fake.username, password=fake.password
+        base_url=fake.url,
+        username=fake.username,
+        password=fake.password,
+        device_id_file=device_id_file,
     )
     app_state.torrents = TorrentManager(client, download_dir=save_folder)
     with TestClient(create_app(state=app_state)) as test_client:
@@ -67,10 +70,14 @@ def test_status_reports_the_bitcomet_server(torrent_client, fake):
 
 
 def test_status_reports_an_unreachable_bitcomet_without_failing(
-    app_state, tmp_path, refusing_loopback_url
+    app_state, tmp_path, refusing_loopback_url, device_id_file
 ):
     client = BitCometClient(
-        base_url=refusing_loopback_url, username="u", password="p", timeout=0.5
+        base_url=refusing_loopback_url,
+        username="u",
+        password="p",
+        timeout=0.5,
+        device_id_file=device_id_file,
     )
     app_state.torrents = TorrentManager(client, download_dir=tmp_path)
     with TestClient(create_app(state=app_state)) as test_client:
@@ -327,7 +334,7 @@ def test_discard_stops_a_magnet_that_is_still_fetching_metadata(torrent_client, 
 
     torrent_client.delete(f"/api/torrent/{HASH}")
     assert fake.tasks == {}
-    assert fake.deleted and fake.deleted[0][1] is False  # (task_id, delete_all)
+    assert fake.deleted and fake.deleted[0][1] is False
 
 
 def test_discard_leaves_a_magnet_bitcomet_already_had_alone(torrent_client, fake):

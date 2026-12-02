@@ -256,7 +256,7 @@ class FakeBitComet:
                 self._deliver_metadata(task)
             return {"tasks": [self._summary(t) for t in self.tasks.values()]}
         if path == "/api_v2/tasks/action":
-            return self._action(payload)
+            return self._start(payload)
         if path == "/api_v2/tasks/delete":
             return self._delete(payload)
         if path == "/api/config/new_task/get":
@@ -381,29 +381,28 @@ class FakeBitComet:
             task["files"][index]["priority"] = priority
         return {"error_code": "OK"}
 
-    def _action(self, payload: dict) -> dict:
+    def _start(self, payload: dict) -> dict:
         verb = payload.get("action")
-        if verb not in {"start", "stop", "hash_check", "tracker_update"}:
+        if verb != "start":
             raise _RejectedError("INVALID_ACTION", f"action invalid: {verb}")
         # BitComet answers "skipped" when every task already has the wanted state.
         changed = False
         for task_id in self._selected_task_ids(payload):
-            if task_id in self.tasks and verb in {"start", "stop"}:
-                wanted = "running" if verb == "start" else "stopped"
-                if self.tasks[task_id]["status"] != wanted:
-                    self.tasks[task_id]["status"] = wanted
-                    changed = True
+            task = self.tasks.get(task_id)
+            if task is not None and task["status"] != "running":
+                task["status"] = "running"
+                changed = True
         if not changed:
             return {"error_code": "skipped", "error_message": "action skipped."}
         return {"error_code": "OK", "error_message": "action completed."}
 
     def _delete(self, payload: dict) -> dict:
         verb = payload.get("action")
-        if verb not in {"delete_task", "delete_all"}:
+        if verb != "delete_task":
             raise _RejectedError("INVALID_ACTION", f"action invalid: {verb}")
         for task_id in self._selected_task_ids(payload):
             self.tasks.pop(task_id, None)
-            self.deleted.append((task_id, verb == "delete_all"))
+            self.deleted.append((task_id, False))
         return {"error_code": "OK"}
 
     # --- wire ---

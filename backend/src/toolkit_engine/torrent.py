@@ -1,4 +1,4 @@
-"""Torrent Downloader engine: parse torrents and format BitComet selections."""
+"""Parse torrent files and magnet links."""
 
 from __future__ import annotations
 
@@ -126,11 +126,3 @@ def parse_magnet(uri: str) -> tuple[str, str | None]:
         return infohash, display
 
     raise ValueError("magnet link has no btih hash")
-
-
-def format_selection(indices: list[int]) -> str:
-    """Render indices as the store's compact selection string, e.g. "1,4,7"."""
-    # An all-deselected torrent downloads nothing and reports itself finished.
-    if not indices:
-        raise ValueError("a torrent must download at least one file")
-    return ",".join(str(i) for i in sorted(indices))
