@@ -1046,6 +1046,34 @@ def test_uv_scan_preserves_working_lock_until_confirmed_apply(
     assert lock.read_bytes() == updated_lock
 
 
+def test_uv_preview_stages_external_workspace_members_and_wheels(tmp_path):
+    app = _uv_project(
+        tmp_path / "app",
+        SAMPLE_PYPROJECT + '\n[tool.uv]\nfind-links = ["../wheels"]\n'
+        '[tool.uv.sources]\ncore = { path = "../mono/packages/core" }\n',
+    )
+    mono = _uv_project(
+        tmp_path / "mono", '[tool.uv.workspace]\nmembers = ["packages/*"]'
+    )
+    core = _uv_project(
+        mono / "packages/core",
+        SAMPLE_PYPROJECT + "\n[tool.uv.sources]\nutils = { workspace = true }\n",
+    )
+    utils = _uv_project(mono / "packages/utils")
+    wheel = tmp_path / "wheels" / "example-1.2-py3-none-any.whl"
+    wheel.parent.mkdir()
+    wheel.write_bytes(b"local distribution")
+
+    with depsync.stage_uv_workspace(app) as staged:
+        for path in [p / "pyproject.toml" for p in (mono, core, utils)] + [wheel]:
+            assert (staged.parent / path.relative_to(tmp_path)).read_bytes() == (
+                path.read_bytes()
+            )
+    before = depsync.uv_workspace_fingerprint(app)
+    (utils / "pyproject.toml").write_text(SAMPLE_PYPROJECT.replace("0.1.0", "0.2.0"))
+    assert depsync.uv_workspace_fingerprint(app) != before
+
+
 @pytest.mark.parametrize(
     "dependent, mutual, floor",
     [
