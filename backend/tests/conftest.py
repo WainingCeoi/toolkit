@@ -55,6 +55,34 @@ def refusing_loopback_url():
 
 
 @pytest.fixture
+def save_folder(tmp_path):
+    folder = tmp_path / "Downloads"
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def bitcomet_save_folders(save_folder):
+    return [str(save_folder)]
+
+
+@pytest.fixture
+def device_id_file(tmp_path):
+    return tmp_path / "bitcomet-device-id"
+
+
+@pytest.fixture
+def fake(bitcomet_save_folders):
+    from fake_bitcomet import FakeBitComet
+
+    server = FakeBitComet(save_folders=bitcomet_save_folders)
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+@pytest.fixture
 def app_state(tmp_path):
     from subgen.db import Store
     from toolkit_api.artifacts import ArtifactStore

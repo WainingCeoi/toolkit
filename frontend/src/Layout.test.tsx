@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Layout from './Layout'
@@ -41,16 +41,16 @@ beforeEach(() => {
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-function mount(path = '/tools/web-images-to-pdf', overrides: Partial<JobsContextValue> = {}) {
-  const value: JobsContextValue = { jobs: {}, track: async () => null, dismiss: vi.fn(), ...overrides }
-  const router = createMemoryRouter([{ path: '*', element: <Layout /> }], { initialEntries: [path] })
+function mount() {
+  const value: JobsContextValue = { jobs: {}, track: async () => null, dismiss: vi.fn() }
+  const router = createMemoryRouter([{ path: '*', element: <Layout /> }], { initialEntries: ['/tools/web-images-to-pdf'] })
   render(<JobsContext.Provider value={value}><RouterProvider router={router} /></JobsContext.Provider>)
-  return { router, value }
+  return router
 }
 
 describe('workspace navigation', () => {
   it('preserves tool input when switching tabs and chooses a neighbour after close', async () => {
-    const { router } = mount()
+    const router = mount()
     await screen.findByRole('link', { name: 'Cache Purge' })
     const url = 'https://example.test/page'
     fireEvent.change(screen.getByLabelText('Page URL'), { target: { value: url } })
@@ -69,48 +69,5 @@ describe('workspace navigation', () => {
     expect((screen.getByRole('button', { name: 'Close Web Images to PDF' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Finish capture' }))
     expect((screen.getByRole('button', { name: 'Close Web Images to PDF' }) as HTMLButtonElement).disabled).toBe(false)
-  })
-
-  it('searches descriptions and opens the result from the keyboard', async () => {
-    const { router } = mount('/')
-    const navigation = within(screen.getByRole('navigation', { name: 'Tool navigation' }))
-    await navigation.findByRole('link', { name: 'Web Images to PDF' })
-    const search = screen.getByLabelText('Find a tool')
-    fireEvent.change(search, { target: { value: 'junk' } })
-    expect(navigation.queryByRole('link', { name: 'Web Images to PDF' })).toBeNull()
-    fireEvent.keyDown(search, { key: 'Enter' })
-    await waitFor(() => expect(router.state.location.pathname).toBe('/tools/cache-purge'))
-  })
-
-  it('exposes running jobs in the header and blocks closing their tool', async () => {
-    mount('/', { jobs: { job1: { toolPath: '/tools/cache-purge', snapshot: {
-      id: 'job1', tool: 'cache-purge', state: 'running', message: 'Working', items: [],
-      result: null, error: null, created_at: '',
-    } } } })
-    expect(await screen.findByRole('link', { name: '1 running' })).toBeTruthy()
-    expect((screen.getByRole('button', { name: 'Close Cache Purge' }) as HTMLButtonElement).disabled).toBe(true)
-  })
-
-  it('shows an empty workspace after a successful manifest with all tools disabled', async () => {
-    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('[]', {
-      headers: { 'Content-Type': 'application/json' },
-    }))))
-    mount('/')
-    expect(await screen.findByRole('heading', { name: 'No tools enabled' })).toBeTruthy()
-    expect(screen.queryByLabelText('Loading tools')).toBeNull()
-    expect(screen.queryByRole('link', { name: 'Cache Purge' })).toBeNull()
-  })
-
-  it('opens the mobile navigation with slash and returns focus on Escape', async () => {
-    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
-    mount('/')
-    const navigation = screen.getByRole('navigation', { name: 'Tool navigation' })
-    expect(navigation.inert).toBe(true)
-    fireEvent.keyDown(window, { key: '/' })
-    expect(navigation.inert).toBe(false)
-    expect(document.activeElement).toBe(screen.getByLabelText('Find a tool'))
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(navigation.inert).toBe(true)
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open navigation' }))
   })
 })

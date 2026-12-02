@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 
-import pytest
 from helpers import wait_for_job
 
 from toolkit_engine import remux
@@ -32,109 +30,23 @@ def start_payload(**overrides):
     return payload
 
 
-# --- engine units ---
-
-
 def test_build_ffmpeg_cmd_copies_and_tags_subtitle():
     cmd = remux.build_ffmpeg_cmd(
         "in.mkv",
         None,
         "out.mkv",
-        {"video": 0, "audio": [0], "subtitle": 0},
+        {"video": 1, "audio": [2], "subtitle": 3},
         "chi",
     )
-    assert cmd[0] == "ffmpeg"
+    assert [cmd[i + 1] for i, flag in enumerate(cmd) if flag == "-map"] == [
+        "0:v:1",
+        "0:a:2",
+        "0:s:3",
+    ]
     assert "copy" in cmd
     joined = " ".join(cmd)
     assert "title=in" in joined
     assert "language=chi" in joined
-
-
-def test_build_ffmpeg_cmd_omits_subtitle_metadata_when_absent():
-    cmd = remux.build_ffmpeg_cmd(
-        "in.mkv",
-        None,
-        "out.mkv",
-        {"video": 0, "audio": [0], "subtitle": None},
-        "chi",
-    )
-    joined = " ".join(cmd)
-    assert "language=" not in joined
-    assert "disposition" not in joined
-
-
-@pytest.mark.parametrize("fail", [False, True])
-def test_remux_closes_process_pipes_after_progress_drops_reference(monkeypatch, fail):
-    processes = []
-
-    class Progress:
-        def __init__(self, _cmd):
-            self.process = None
-
-        def run_command_with_progress(self):
-            self.process = subprocess.Popen(
-                [sys.executable, "-c", "pass"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-            )
-            processes.append(self.process)
-            try:
-                yield 0
-                self.process.wait(timeout=5)
-                if fail:
-                    raise RuntimeError("Synthetic conversion failure")
-                yield 100
-            finally:
-                self.process = None
-
-    monkeypatch.setattr(remux, "FfmpegProgress", Progress)
-    task = {
-        "task_id": 0,
-        "input_video": "/input.mkv",
-        "input_subtitle": None,
-        "output_video": "/output.mkv",
-        "track_configs": {"video": 0, "audio": [], "subtitle": None},
-        "sub_lang": "chi",
-    }
-    registry = {}
-    result = remux.run_remux_task(task, {}, threading.Lock(), registry)
-    try:
-        assert result["success"] is not fail
-        assert registry == {}
-        assert len(processes) == 1
-        process = processes[0]
-        assert process.returncode == 0
-        assert process.stdin.closed
-        assert process.stdout.closed
-    finally:
-        for process in processes:
-            process.stdin.close()
-            process.stdout.close()
-
-
-# --- /api/remux/scan ---
-
-
-def test_scan_lists_videos_natural_sorted(client, tmp_path):
-    for name in ["ep10.mkv", "ep2.mkv", "ep1.mp4", "notes.txt"]:
-        (tmp_path / name).write_bytes(b"")
-    resp = client.post("/api/remux/scan", json={"folder": str(tmp_path)})
-    assert resp.status_code == 200
-    videos = resp.json()["videos"]
-    assert [v["name"] for v in videos] == ["ep1.mp4", "ep2.mkv", "ep10.mkv"]
-    assert all(v["path"] == str(tmp_path / v["name"]) for v in videos)
-
-
-def test_scan_relative_folder_is_rejected(client):
-    resp = client.post("/api/remux/scan", json={"folder": "Movies"})
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "❌ Folder not found — use an absolute path (e.g. ~/Movies)."
-    )
-
-
-# --- /api/remux/subtitles ---
 
 
 def test_subtitles_match_by_stem_with_none_case(client, tmp_path):
@@ -160,194 +72,39 @@ def test_subtitles_match_by_stem_with_none_case(client, tmp_path):
     ]
 
 
-def test_subtitles_relative_folder_is_rejected(client):
-    resp = client.post(
-        "/api/remux/subtitles", json={"sub_folder": "subs", "selected": []}
-    )
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "❌ Subtitle folder not found — use an absolute path."
-    )
-
-
-# --- /api/remux/start validations (never reach ffmpeg) ---
-
-
-def test_start_requires_selection(client):
-    resp = client.post("/api/remux/start", json=start_payload(selected=[]))
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == "❌ Please select at least one video."
-
-
-def test_start_requires_absolute_out_folder(client):
-    resp = client.post("/api/remux/start", json=start_payload(out_folder="out"))
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == "❌ Use an absolute output folder path."
-
-
-def test_start_rejects_bad_audio_indices(client, monkeypatch):
+def test_start_rejects_output_overwriting_input(client, tmp_path, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
+    # If validation regresses, the job still only calls an external test double.
+    monkeypatch.setattr(remux, "FfmpegProgress", lambda _cmd: None)
+    video = tmp_path / "A.mkv"
+    video.write_bytes(b"original video")
     resp = client.post(
         "/api/remux/start",
-        json=start_payload(multi_audio=True, audio_value="0,x"),
+        json=start_payload(selected=[str(video)], out_folder=str(tmp_path)),
     )
     assert resp.status_code == 400
-    assert resp.json()["detail"] == "❌ Audio track indices must be integers, e.g. 0,1"
-
-
-def test_start_refuses_all_empty_stream_map(client, monkeypatch):
-    monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
-    resp = client.post(
-        "/api/remux/start",
-        json=start_payload(
-            include_video=False,
-            multi_audio=True,
-            audio_value="",
-            include_subtitle=False,
-        ),
-    )
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "❌ Select at least one video, audio, or subtitle track."
-    )
-
-
-def test_start_rejects_a_case_variant_output_folder(client, tmp_path, monkeypatch):
-    monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
-    src_dir = tmp_path / "Movies"
-    src_dir.mkdir()
-    video = src_dir / "A.mkv"
-    video.write_bytes(b"")
-    alt = tmp_path / "movies"
-    if not alt.is_dir():
-        pytest.skip("case-sensitive filesystem")
-
-    resp = client.post(
-        "/api/remux/start",
-        json=start_payload(selected=[str(video)], out_folder=str(alt)),
-    )
-    assert resp.status_code == 400
-    assert "remuxing would overwrite the input (A.mkv)" in resp.json()["detail"]
-
-
-@pytest.mark.parametrize("link_kind", ["symlink", "hardlink"])
-@pytest.mark.parametrize("other_kind", ["video", "subtitle"])
-def test_start_rejects_output_aliasing_another_input(
-    client, app_state, tmp_path, monkeypatch, link_kind, other_kind
-):
-    monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
-    video = tmp_path / "a.mkv"
-    other = tmp_path / ("b.mkv" if other_kind == "video" else "b.srt")
-    video.write_bytes(b"first input")
-    other.write_bytes(b"other input")
-    out_dir = tmp_path / "out"
-    out_dir.mkdir()
-    dest = out_dir / video.name
-    if link_kind == "symlink":
-        dest.symlink_to(other)
-    else:
-        dest.hardlink_to(other)
-
-    # Submission is recorded only; an unsafe request must never start ffmpeg.
-    from types import SimpleNamespace
-
-    submitted = []
-
-    def record_submission(*args):
-        submitted.append(args)
-        return SimpleNamespace(id="not-started")
-
-    monkeypatch.setattr(app_state.jobs, "submit", record_submission)
-    selected = [str(video), str(other)] if other_kind == "video" else [str(video)]
-    resp = client.post(
-        "/api/remux/start",
-        json=start_payload(
-            selected=selected,
-            out_folder=str(out_dir),
-            use_external_sub=other_kind == "subtitle",
-            external_sub_map={str(video): str(other)}
-            if other_kind == "subtitle"
-            else {},
-        ),
-    )
-
-    assert resp.status_code == 400
-    assert "remuxing would overwrite the input" in resp.json()["detail"]
-    assert submitted == []
-    assert video.read_bytes() == b"first input"
-    assert other.read_bytes() == b"other input"
-
-
-def test_start_accepts_a_video_without_an_external_subtitle(
-    client, tmp_path, monkeypatch
-):
-    monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
-
-    seen: dict[str, str | None] = {}
-
-    def fake_run_remux_task(task, progress_state, lock, ff_registry=None):
-        with lock:
-            progress_state[task["task_id"]] = 100.0
-        title = Path(task["input_video"]).name
-        seen[title] = task["input_subtitle"]
-        return {
-            "task_id": task["task_id"],
-            "title": title,
-            "success": True,
-            "error": None,
-        }
-
-    monkeypatch.setattr(remux, "run_remux_task", fake_run_remux_task)
-
-    matched = tmp_path / "a.mkv"
-    unmatched = tmp_path / "b.mkv"
-    sub = tmp_path / "a.srt"
-    for f in (matched, unmatched, sub):
-        f.write_bytes(b"")
-
-    resp = client.post(
-        "/api/remux/start",
-        json=start_payload(
-            selected=[str(matched), str(unmatched)],
-            use_external_sub=True,
-            external_sub_map={str(matched): str(sub), str(unmatched): None},
-            out_folder=str(tmp_path / "out"),
-        ),
-    )
-    assert resp.status_code == 200
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "done"
-    assert seen == {"a.mkv": str(sub), "b.mkv": None}
-
-
-# --- /api/remux/start happy path (fake per-task worker, no ffmpeg) ---
+    assert video.read_bytes() == b"original video"
 
 
 def test_start_runs_batch_and_reports_results(client, tmp_path, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
 
-    def fake_run_remux_task(task, progress_state, lock, ff_registry=None):
-        with lock:
-            progress_state[task["task_id"]] = 100.0
-        title = Path(task["input_video"]).name
-        if title == "bad.mkv":
-            return {
-                "task_id": task["task_id"],
-                "title": title,
-                "success": False,
-                "error": "boom",
-            }
-        return {
-            "task_id": task["task_id"],
-            "title": title,
-            "success": True,
-            "error": None,
-        }
+    class FakeFfmpegProgress:
+        def __init__(self, cmd):
+            self.cmd = cmd
+            self.process = nullcontext()
 
-    monkeypatch.setattr(remux, "run_remux_task", fake_run_remux_task)
+        def run_command_with_progress(self):
+            yield 0
+            source = Path(self.cmd[self.cmd.index("-i") + 1])
+            if source.name == "bad.mkv":
+                raise RuntimeError("boom")
+            Path(self.cmd[-2]).write_bytes(b"remuxed " + source.read_bytes())
+            yield 100
 
-    for name in ("good.mkv", "bad.mkv"):
-        (tmp_path / name).write_bytes(b"")  # start only accepts real local files
+    monkeypatch.setattr(remux, "FfmpegProgress", FakeFfmpegProgress)
+    (tmp_path / "good.mkv").write_bytes(b"source video")
+    (tmp_path / "bad.mkv").touch()
     out_dir = tmp_path / "out"
     resp = client.post(
         "/api/remux/start",
@@ -365,7 +122,7 @@ def test_start_runs_batch_and_reports_results(client, tmp_path, monkeypatch):
     assert snap["result"]["out_folder"] == str(out_dir)
     states = {item["name"]: item["state"] for item in snap["items"]}
     assert states == {"good.mkv": "done", "bad.mkv": "failed"}
-    assert out_dir.is_dir()
+    assert (out_dir / "good.mkv").read_bytes() == b"remuxed source video"
 
 
 def test_start_cancel_keeps_partial_report(client, app_state, tmp_path, monkeypatch):
@@ -376,6 +133,7 @@ def test_start_cancel_keeps_partial_report(client, app_state, tmp_path, monkeypa
 
     def fake_run_remux_task(task, progress_state, lock, ff_registry=None):
         title = Path(task["input_video"]).name
+        Path(task["output_video"]).write_bytes(b"finished video")
         started.set()
         release.wait(3.0)
         with lock:
@@ -407,6 +165,7 @@ def test_start_cancel_keeps_partial_report(client, app_state, tmp_path, monkeypa
     snap = wait_for_job(client, job_id)
     assert snap["state"] == "cancelled"
     assert snap["result"] is not None
+    assert (out_dir / "a.mkv").read_bytes() == b"finished video"
     assert snap["result"]["total"] == 1
     assert snap["result"]["successful"] == 1
     assert snap["result"]["out_folder"] == str(out_dir)

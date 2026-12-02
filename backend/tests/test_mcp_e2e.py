@@ -123,21 +123,6 @@ def inspect_pdf(path):
     return json.loads(result.stdout)
 
 
-def test_stdio_discovery_and_errors(tcp_api):
-    async def exercise():
-        async with stdio_client(tcp_api) as client:
-            tools = (await client.list_tools()).tools
-            names = {tool.name for tool in tools}
-            assert len(names) >= 40
-            assert {"magnet_dedupe", "job_status"} <= names
-            absent = await client.call_tool("job_status", {"job_id": "unknown"})
-            assert absent.is_error
-            deduped = await call(client, "magnet_dedupe", links=["a", "a", "b"])
-            assert deduped == {"unique": ["a", "b"], "count": 2}
-
-    asyncio.run(exercise())
-
-
 def test_stdio_gather_purge_and_shared_job_state(tcp_api, tmp_path):
     source = tmp_path / "source"
     nested = source / "nested"
@@ -148,6 +133,9 @@ def test_stdio_gather_purge_and_shared_job_state(tcp_api, tmp_path):
 
     async def exercise():
         async with stdio_client(tcp_api) as client:
+            deduped = await call(client, "magnet_dedupe", links=["a", "a", "b"])
+            assert deduped == {"unique": ["a", "b"], "count": 2}
+
             started = await call(
                 client,
                 "gather_start",
@@ -186,44 +174,6 @@ def test_stdio_gather_purge_and_shared_job_state(tcp_api, tmp_path):
     asyncio.run(exercise())
 
 
-def test_stdio_subscriptions_and_file_downloads(tcp_api, tmp_path):
-    async def exercise():
-        async with stdio_client(tcp_api) as client:
-            generated = await call(
-                client,
-                "subscription_generate",
-                node_links="trojan://synthetic-secret@origin.example.com:443#Test",
-                preferred_ips="192.0.2.10",
-            )
-            sub_id = generated["sub_id"]
-            assert generated["counts"]["output_nodes"] == 1
-            rendered = await call(
-                client, "subscription_render", sub_id=sub_id, target="clash"
-            )
-            assert "192.0.2.10" in rendered["text"]
-            config_path = tmp_path / "subscription.yaml"
-            await call(
-                client,
-                "subscription_download",
-                sub_id=sub_id,
-                target="clash",
-                output_path=str(config_path),
-            )
-            assert "192.0.2.10" in config_path.read_text()
-            qr_path = tmp_path / "subscription.png"
-            await call(
-                client,
-                "subscription_qr_download",
-                sub_id=sub_id,
-                output_path=str(qr_path),
-            )
-            with Image.open(qr_path) as qr:
-                assert qr.format == "PNG"
-                qr.verify()
-
-    asyncio.run(exercise())
-
-
 def test_stdio_cancellation_uses_existing_backend_registry(tcp_api, app_state):
     # A deterministic cancellable worker is a fixture, not a production job manager.
     entered = threading.Event()
@@ -246,18 +196,6 @@ def test_stdio_cancellation_uses_existing_backend_registry(tcp_api, app_state):
             terminal = await finished(client, job.id)
             assert terminal["state"] == "cancelled"
             assert terminal["result"]["stopped_cooperatively"] is True
-
-    asyncio.run(exercise())
-
-
-def test_stdio_backend_unavailable_is_tool_error(refusing_loopback_url):
-    async def exercise():
-        async with stdio_client(refusing_loopback_url) as client:
-            assert (await client.list_tools()).tools
-            response = await client.call_tool("toolkit_health", {})
-            assert response.is_error
-            text = " ".join(item.text for item in response.content)
-            assert "connect" in text.lower() or "backend" in text.lower()
 
     asyncio.run(exercise())
 

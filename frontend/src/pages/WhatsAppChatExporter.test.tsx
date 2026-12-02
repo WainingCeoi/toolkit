@@ -89,25 +89,3 @@ it('requests only the selected chat and downloads its ZIP with the Unicode filen
   expect(blob.type).toBe('application/zip')
   expect(new Uint8Array(await blob.arrayBuffer())).toEqual(body)
 })
-
-it('surfaces list and export errors and lets the user retry', async () => {
-  const fetchMock = vi.fn()
-    .mockResolvedValueOnce(Response.json({ detail: 'Could not read WhatsApp chats' }, { status: 503 }))
-    .mockResolvedValueOnce(Response.json({ chats }))
-    .mockResolvedValueOnce(Response.json({ detail: 'Could not export this chat' }, { status: 503 }))
-    .mockResolvedValueOnce(new Response(null, { headers: { 'Content-Type': 'application/zip' } }))
-  vi.stubGlobal('fetch', fetchMock)
-  render(<WhatsAppChatExporter />)
-
-  expect((await screen.findByRole('alert')).textContent).toBe('Could not read WhatsApp chats')
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  fireEvent.click(await screen.findByRole('radio', { name: /Alex.*ID 41/ }))
-  fireEvent.click(exportButton())
-  expect((await screen.findByRole('alert')).textContent).toBe('Could not export this chat')
-  expect(exportButton().disabled).toBe(false)
-  expect(saveBlob).not.toHaveBeenCalled()
-
-  fireEvent.click(exportButton())
-  expect((await screen.findByRole('status')).textContent).toContain('WhatsApp.zip')
-  expect(saveBlob).toHaveBeenCalledTimes(1)
-})

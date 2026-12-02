@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import threading
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from glob import escape
 from pathlib import Path
 
@@ -83,6 +83,7 @@ class Manifest:
     rel: str  # display path relative to the root, e.g. "backend/pyproject.toml"
     workspace: Path | None = None
     pnpm_lock: Path | None = None
+    node_link_owner: Path | None = None
 
     @property
     def is_runtime(self) -> bool:
@@ -195,12 +196,18 @@ def _yarn_or_bun_member(folder: Path, boundary: Path) -> bool:
     return False
 
 
-def _js_manifest(path: Path, base: Path, boundary: Path) -> Manifest | None:
-    """Use the declared manager first, then the project or workspace lockfile."""
-    data = _read_package_json(path)
-    if not any(isinstance(data.get(t), dict) and data[t] for t in _NPM_TABLES):
-        return None
+def _node_runtime_version(data: object) -> str | None:
+    engines = data.get("devEngines") if isinstance(data, dict) else None
+    runtime = engines.get("runtime") if isinstance(engines, dict) else None
+    if isinstance(runtime, dict) and runtime.get("name") == "node":
+        version = runtime.get("version")
+        if isinstance(version, str):
+            return version
+    return None
 
+
+def _js_manifest(path: Path, base: Path, boundary: Path, data: dict) -> Manifest | None:
+    """Use the declared manager first, then the project or workspace lockfile."""
     folder = path.parent
     rel = str(path.relative_to(base))
     declared = data.get("packageManager")
@@ -265,10 +272,19 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
             p = here / "pyproject.toml"
             workspace = find_uv_workspace(here)
             found.append(Manifest(p, "uv", str(p.relative_to(base)), workspace))
+        package = None
+        node_version = owner = None
         if "package.json" in filenames:
-            manifest = _js_manifest(here / "package.json", base, boundary)
-            if manifest is not None:
-                found.append(manifest)
+            path = here / "package.json"
+            data = _read_package_json(path)
+            node_version = _node_runtime_version(data)
+            has_dependencies = any(
+                isinstance(data.get(t), dict) and data[t] for t in _NPM_TABLES
+            )
+            if has_dependencies or node_version is not None:
+                package = _js_manifest(path, base, boundary, data)
+                if package is not None and has_dependencies:
+                    found.append(package)
         for name, kind in _RUNTIME_FILES.items():
             if name not in filenames:
                 continue
@@ -276,8 +292,26 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
             if path.is_symlink() or not path.is_file():
                 continue
             with contextlib.suppress(OSError, UnicodeError):
-                if _pin_span(path.read_text(encoding="utf-8"), kind) is not None:
-                    found.append(Manifest(path, kind, str(path.relative_to(base))))
+                text = path.read_text(encoding="utf-8")
+                if (span := _pin_span(text, kind)) is None:
+                    continue
+                pin = Manifest(path, kind, str(path.relative_to(base)))
+                if (
+                    kind == "node"
+                    and package is not None
+                    and package.kind == "pnpm"
+                    and node_version is not None
+                ):
+                    matches = node_version == text[slice(*span)]
+                    if matches:
+                        owner = owner or path
+                    pin = replace(
+                        pin,
+                        workspace=package.workspace,
+                        pnpm_lock=package.pnpm_lock,
+                        node_link_owner=owner if matches else path,
+                    )
+                found.append(pin)
     found.sort(key=lambda m: m.rel)
     return found[:_MAX_MANIFESTS], None
 
@@ -326,7 +360,7 @@ def manifest_lock_paths(manifest: Manifest, *, legacy_uv: bool = False) -> set[P
         if legacy_uv:
             locks.update(_candidate_lock_paths(folder, "uv.lock", "pyproject.toml"))
         return locks
-    if manifest.kind == "pnpm":
+    if manifest.kind == "pnpm" or manifest.node_link_owner is not None:
         return {_pnpm_lock_path(manifest)}
     if manifest.kind == "npm":
         name = "package-lock.json"
@@ -842,17 +876,16 @@ def _npm_bump(table: str, name: str, declared, latest: str) -> Bump | None:
         return None
     if _semver_release(latest) <= _semver_release(current):
         return None
-    old = declared.strip()
     new = f"{operator}{latest}"
-    if new == old:
+    if new == declared.strip():
         return None
     return Bump(
         name=name,
         table=table,
-        old=old,
+        old=declared,
         new=new,
         major=_semver_release(latest)[0] > _semver_release(current)[0],
-        raw=f'"{name}": "{old}"',
+        raw=f'"{name}": {json.dumps(declared)}',
         raw_new=f'"{name}": "{new}"',
     )
 
@@ -887,6 +920,25 @@ def _json_value_spans(text: str, offset: int) -> dict[str, tuple[int, int]]:
         _, offset = decoder.raw_decode(text, start)
         spans[json.loads(field[1])] = start, offset
     return spans
+
+
+def _linked_node_bump(manifest: Manifest, bump: Bump) -> Bump | None:
+    if manifest.node_link_owner is None:
+        return None
+    package = manifest.path.with_name("package.json")
+    text = package.read_text(encoding="utf-8", newline="")
+    if _node_runtime_version(json.loads(text)) != bump.old:
+        return None
+    start = 0
+    for key in ("devEngines", "runtime", "version"):
+        start, end = _json_value_spans(text, start)[key]
+    return replace(
+        bump,
+        name=package.name,
+        table="devEngines.runtime.version",
+        raw=text,
+        raw_new=text[:start] + json.dumps(bump.new) + text[end:],
+    )
 
 
 def apply_npm_bumps(package_json_path: Path, bumps: list[Bump]) -> None:
@@ -1178,6 +1230,13 @@ def scan_manifest(
     if manifest.is_runtime:
         bump, out["error"] = _runtime_bump(manifest, releases or RuntimeReleases())
         bumps = [bump] if bump else []
+        if bump and manifest.node_link_owner == manifest.path:
+            try:
+                if companion := _linked_node_bump(manifest, bump):
+                    bumps.append(companion)
+                    out["node_lock"] = str(_pnpm_lock_path(manifest))
+            except (OSError, ValueError) as exc:
+                out["error"] = str(exc)
     elif manifest.kind == "uv":
         workspace = manifest.workspace or find_uv_workspace(manifest.path.parent)
         if uv_scans is None:
@@ -1223,6 +1282,12 @@ def _js_latest(manifest: Manifest) -> tuple[dict[str, str], str | None]:
 
 def _eresolve_culprits(log: str, candidates: set[str]) -> set[str]:
     """Which of the packages we bumped does npm name in its ERESOLVE report."""
+    if not re.search(
+        r"^npm (?:error|err!) code ERESOLVE[ \t]*\r?$",
+        log,
+        re.IGNORECASE | re.MULTILINE,
+    ):
+        return set()
     found = set()
     for name in candidates:
         # Anchored so "eslint" does not match "eslint-plugin-react@...".
@@ -1374,6 +1439,46 @@ def write_reviewed_uv_workspace(
     return results
 
 
+def _write_runtime_bump(manifest: Manifest, bump: Bump, preview, originals) -> dict:
+    path = manifest.path
+    companion = _linked_node_bump(manifest, bump)
+    if companion and manifest.node_link_owner != path:
+        raise ValueError("The other matching Node pin has not updated package.json.")
+    lock = _pnpm_lock_path(manifest) if companion else None
+    linked = [bump_dict(companion)] if companion else []
+    if preview is not None and (
+        preview["bumps"][1:] != linked
+        or preview.get("node_lock") != (str(lock) if lock is not None else None)
+    ):
+        raise ValueError(PREVIEW_STALE)
+
+    package_json = path.with_name("package.json")
+    edits = [(path, bump)] + ([(package_json, companion)] if companion else [])
+    original_lock = None
+    if lock is not None:
+        if lock.is_symlink() or package_json.is_symlink():
+            raise ValueError("A linked pnpm file is a symbolic link.")
+        if lock.is_file():
+            original_lock = lock.read_text(encoding="utf-8", newline="")
+    for file, edit in edits:
+        originals[str(file)] = edit.raw
+        file.write_text(edit.raw_new, encoding="utf-8", newline="")
+    if lock is not None:
+        originals[str(lock)] = original_lock
+        package = replace(manifest, path=package_json, kind="pnpm")
+        ok, log = pnpm_lock_refresh(package)
+        if not ok:
+            raise ValueError(f"pnpm lock refresh failed:\n{_tail(log)}")
+        if not lock.is_file():
+            raise ValueError(f"pnpm lock refresh did not write {lock}.")
+    return {
+        "written": len(edits),
+        "bumps": [bump_dict(bump), *linked],
+        "changed": [*map(Path, originals)],
+        "originals": originals,
+    }
+
+
 def write_manifest(
     manifest: Manifest,
     *,
@@ -1393,7 +1498,7 @@ def write_manifest(
                     manifest, releases or RuntimeReleases()
                 )
             else:
-                (change,) = preview["bumps"]
+                change = preview["bumps"][0]
                 path = manifest.path
                 if path.is_symlink() or not path.is_file():
                     raise ValueError(PREVIEW_STALE)
@@ -1417,14 +1522,7 @@ def write_manifest(
                         "The runtime pin changed during lookup. Scan again."
                     )
                     return result
-                originals[str(path)] = bump.raw
-                path.write_text(bump.raw_new, encoding="utf-8", newline="")
-                result.update(
-                    written=1,
-                    bumps=[bump_dict(bump)],
-                    changed=[path],
-                    originals=originals,
-                )
+                result.update(_write_runtime_bump(manifest, bump, preview, originals))
             return result
         return _write_manifest(manifest, result, originals, preview)
     except Exception as exc:  # noqa: BLE001 — one bad manifest fails on its own

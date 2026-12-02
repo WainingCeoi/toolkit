@@ -14,12 +14,14 @@ help:
 	  'Toolkit' \
 	  '  make help  Show commands and options (the default).' \
 	  '  make dev   Prepare dependencies and start the API and frontend with hot reload.' \
+	  '             uv provides Python and pnpm provides the pinned Node.js runtime.' \
 	  '             PORT=8000 and FRONTEND_PORT=5173 select the ports.' \
 	  '             EXTRAS= omits MinerU.' \
 	  '  make init  Destructive local reset of Git-ignored configuration, data and files.' \
 	  '             Previews changes, requires confirmation, and rebuilds without starting the app.' \
 	  '             EXTRAS= omits MinerU.' \
-	  '  make test  Run tests, lint, type checks and build with prepared dependencies.' \
+	  '  make test  Run both test suites in parallel, then lint, type checks and build.' \
+	  '             Shows live progress in a terminal.' \
 	  '             TEST_SUITE=all|backend|frontend selects suites.' \
 	  '             TEST_WORKERS=auto|N|0 controls Vitest workers.' \
 	  '  See docs/getting-started.md for setup, docs/development.md for reset and checks,' \

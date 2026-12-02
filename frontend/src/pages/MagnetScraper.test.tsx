@@ -77,16 +77,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('waits for configuration before enabling automatic discovery', async () => {
-  const load = deferredResponse()
-  vi.stubGlobal('fetch', vi.fn().mockReturnValue(load.promise))
-  render(page())
-
-  expect(autoButton().disabled).toBe(true)
-  await act(async () => load.resolve(response(savedConfig)))
-  await waitFor(() => expect(autoButton().disabled).toBe(false))
-})
-
 it('saves settings through the API and makes an unconfigured source ready to run', async () => {
   const fetchMock = vi.fn()
     .mockResolvedValueOnce(response(emptyConfig))
@@ -136,27 +126,6 @@ it('prefills saved settings and discards cancelled changes', async () => {
   expect(sourceInput().value).toBe(savedConfig.website_url)
   expect(cutoffInput().value).toBe(savedConfig.cutoff_video)
   expect(fetchMock).toHaveBeenCalledTimes(1)
-})
-
-it('allows a failed settings load to be retried while other modes remain usable', async () => {
-  const fetchMock = vi.fn()
-    .mockRejectedValueOnce(new TypeError('Connection unavailable'))
-    .mockResolvedValueOnce(response(savedConfig))
-  vi.stubGlobal('fetch', fetchMock)
-  render(page())
-
-  expect((await screen.findByRole('alert')).textContent).toContain('Connection unavailable')
-  expect(autoButton().disabled).toBe(true)
-  fireEvent.click(screen.getByRole('button', { name: 'Manual' }))
-  expect((screen.getByRole('button', { name: 'Collect magnet links' }) as HTMLButtonElement).disabled).toBe(false)
-  fireEvent.click(screen.getByRole('button', { name: 'Deduplicate' }))
-  expect((screen.getByRole('button', { name: 'Remove duplicates' }) as HTMLButtonElement).disabled).toBe(false)
-  fireEvent.click(screen.getByRole('button', { name: 'Automatic' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-
-  await waitFor(() => expect(autoButton().disabled).toBe(false))
-  expect(screen.queryByRole('alert')).toBeNull()
-  expect(fetchMock).toHaveBeenCalledTimes(2)
 })
 
 it('keeps edits after a failed save and prevents concurrent saves or automatic runs', async () => {

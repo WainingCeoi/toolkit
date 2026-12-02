@@ -71,6 +71,10 @@ Scanning previews uv dependency upgrades. The project’s `uv.lock` is written
 only when you select **Apply** and there are uv dependency upgrades to apply.
 A uv project that refers to an upgraded project through a path source has its
 existing `uv.lock` refreshed as well, even with no upgrades of its own.
+Temporary uv staging skips unreadable directories unrelated to resolution.
+If the directory before the first wildcard in an external member pattern
+is inaccessible (such as `../shared` in `../shared/*`), the scan reports
+its path and stops.
 Scanning refreshes npm and pnpm lockfiles. Without a completed scan of the
 folder (possible only through the API or MCP), Apply does not upgrade uv
 dependencies; it only raises their minimum versions to the versions already
@@ -96,8 +100,10 @@ Dependency Upgrader checks exact interpreter pins in `.python-version`,
 within each pin's current major and minor version. Python patches come from
 uv's available Python versions, and Node.js patches come from the Node.js
 release index. A newer minor release, such as Node.js 22.12 for a 22.11 pin,
-is not proposed. Apply writes the updated version files. Use your project's
-version manager to install or select the new interpreter.
+is not proposed. For pnpm projects, the scan shows the `package.json` change
+when its Node runtime version exactly matches the old pin. Apply syncs both
+pins and refreshes the pnpm lockfile. A failed write or refresh restores all
+three files. Use your project's version manager to select the new interpreter.
 
 ## WhatsApp Chat Exporter
 

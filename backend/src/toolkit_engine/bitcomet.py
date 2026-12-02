@@ -36,8 +36,6 @@ PRIORITIES = ("very_high", "high", "normal", "disabled")
 DESELECTED = "disabled"
 SELECTED = "normal"
 
-ACTIONS = ("start", "stop", "hash_check", "tracker_update")
-
 # "skipped" means the task was already in that state: a no-op, not a failure.
 _SUCCESS_CODES = frozenset({"OK", "SKIPPED"})
 
@@ -174,10 +172,8 @@ def encrypt(plaintext: str, client_id: str) -> str:
     return base64.b64encode(body + mac).decode()
 
 
-def read_or_create_device_id(path: Path | None) -> str:
+def read_or_create_device_id(path: Path) -> str:
     """A device id that survives restarts; BitComet lists every id it has ever seen."""
-    if path is None:
-        return str(uuid.uuid4())
     try:
         existing = path.read_text().strip()
         if existing:
@@ -252,7 +248,8 @@ class BitCometClient:
         username: str,
         password: str,
         timeout: float = 10.0,
-        device_id_file: Path | None = None,
+        *,
+        device_id_file: Path,
     ) -> None:
         self.base_url = normalize_base_url(base_url)
         self.username = username
@@ -280,7 +277,8 @@ class BitCometClient:
         cls,
         path: Path = CONFIG_PATH,
         timeout: float = 10.0,
-        device_id_file: Path | None = None,
+        *,
+        device_id_file: Path,
     ) -> BitCometClient:
         creds = read_credentials(path)
         return cls(
@@ -530,28 +528,19 @@ class BitCometClient:
             },
         )
 
-    def action(self, task_ids: list[str | int] | str | int, verb: str) -> None:
-        if verb not in ACTIONS:
-            raise BitCometError(
-                f"unknown BitComet action {verb!r}; expected one of "
-                f"{', '.join(ACTIONS)}"
-            )
+    def start(self, task_ids: list[str | int] | str | int) -> None:
         self._call(
             "POST",
             "/api_v2/tasks/action",
-            {"task_ids": _task_ids(task_ids), "action": verb},
+            {"task_ids": _task_ids(task_ids), "action": "start"},
         )
 
-    def delete(
-        self, task_ids: list[str | int] | str | int, *, delete_files: bool
-    ) -> None:
+    def delete(self, task_ids: list[str | int] | str | int) -> None:
+        """Remove tasks while keeping any downloaded data."""
         self._call(
             "POST",
             "/api_v2/tasks/delete",
-            {
-                "task_ids": _task_ids(task_ids),
-                "action": "delete_all" if delete_files else "delete_task",
-            },
+            {"task_ids": _task_ids(task_ids), "action": "delete_task"},
         )
 
     def ensure_save_folder(self, path: str | Path) -> str:
