@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import shutil
@@ -113,22 +114,27 @@ def _unusable_link(path: Path) -> bool:
     return any(target == parent.resolve() for parent in path.parents)
 
 
-def _workspace_projects(root: Path) -> set[Path]:
-    projects = {root}
+def _workspace_members(root: Path) -> tuple[list[str], object]:
     workspace = (_uv_settings(root / "pyproject.toml") or {}).get("workspace")
     if not isinstance(workspace, dict):
-        return projects
-    members = workspace.get("members")
+        return [], None
+    members = workspace.get("members", [])
     if not isinstance(members, list):
-        return projects
+        return [], None
+    return [pattern for pattern in members if isinstance(pattern, str) and pattern], (
+        workspace.get("exclude")
+    )
+
+
+def _workspace_projects(root: Path) -> set[Path]:
+    projects = {root}
+    members, exclude = _workspace_members(root)
     for pattern in members:
-        if not isinstance(pattern, str) or not pattern:
-            continue
         absolute = Path(os.path.normpath(root / pattern))
         base = root if absolute.is_relative_to(root) else Path(absolute.anchor)
         for member in base.glob(absolute.relative_to(base).as_posix()):
             if (member / "pyproject.toml").is_file() and not _matches(
-                member, root, workspace.get("exclude")
+                member, root, exclude
             ):
                 projects.add(member)
     return projects
@@ -149,11 +155,25 @@ def _local_indexes(settings: dict, base: Path) -> Iterator[tuple[Path, bool]]:
     for location, flat in locations:
         if isinstance(location, str) and location and not urlsplit(location).scheme:
             path = Path(location)
-            if not path.is_absolute() and (directory := base / path).is_dir():
-                yield Path(os.path.normpath(directory)), flat
+            if not path.is_absolute():
+                yield Path(os.path.normpath(base / path)), flat
 
 
-def _resolution_inputs(root: Path) -> tuple[set[Path], set[Path], set[Path]]:
+def _index_paths(directory: Path, flat: bool) -> Iterator[Path]:
+    if flat:
+        yield from directory.iterdir()
+        return
+
+    def report_error(error: OSError) -> None:
+        raise error
+
+    for folder, _, names in directory.walk(on_error=report_error):
+        yield from (folder / name for name in names)
+
+
+def _resolution_inputs(
+    root: Path, *, declared_paths: set[Path] | None = None
+) -> tuple[set[Path], set[Path], set[Path]]:
     """Collect project trees, local index directories, and resolution files."""
     projects: set[Path] = set()
     indexes: set[Path] = set()
@@ -168,6 +188,8 @@ def _resolution_inputs(root: Path) -> tuple[set[Path], set[Path], set[Path]]:
         )
         if manifest.is_file():
             for dependency in _relative_sources(manifest):
+                if declared_paths is not None:
+                    declared_paths.add(dependency)
                 if dependency.is_file():
                     files.add(dependency)
                 elif dependency.is_dir() and dependency not in projects:
@@ -178,9 +200,12 @@ def _resolution_inputs(root: Path) -> tuple[set[Path], set[Path], set[Path]]:
     if config := _workspace_config(root):
         path, settings = config
         for directory, flat in _local_indexes(settings, path.parent):
+            if declared_paths is not None:
+                declared_paths.add(directory)
+            if not directory.is_dir():
+                continue
             indexes.add(directory)
-            candidates = directory.glob("*" if flat else "**/*")
-            for candidate in candidates:
+            for candidate in _index_paths(directory, flat):
                 if candidate.name.endswith(_DISTRIBUTION_SUFFIXES) or (
                     not flat and candidate.suffix in {".html", ".json", ".metadata"}
                 ):
@@ -244,11 +269,30 @@ def uv_workspace_fingerprint(
     return digest.hexdigest()
 
 
+def _may_hide_workspace_member(path: Path, projects: set[Path]) -> bool:
+    for project in projects:
+        if not (project / "pyproject.toml").is_file():
+            continue
+        members, exclude = _workspace_members(project)
+        for pattern in members:
+            # Existence checks can miss manifests behind an unsearchable directory.
+            if _matches(path, project, [pattern]) and not _matches(
+                path, project, exclude
+            ):
+                if "**" in Path(pattern).parts or not os.access(path, os.X_OK):
+                    return True
+            prefixes = [str(parent) for parent in Path(pattern).parents if parent.parts]
+            if _matches(path, project, prefixes):
+                return True
+    return False
+
+
 @contextmanager
 def stage_uv_workspace(root: Path) -> Iterator[Path]:
     """Copy working files under a temporary parent, preserving relative paths."""
     root = root.resolve()
-    trees, indexes, files = _resolution_inputs(root)
+    declared_paths: set[Path] = set()
+    trees, indexes, files = _resolution_inputs(root, declared_paths=declared_paths)
     files.update(
         path
         for source in trees
@@ -256,6 +300,11 @@ def stage_uv_workspace(root: Path) -> Iterator[Path]:
         for name in _PROJECT_CONFIG
         if (path := parent / name).is_file()
     )
+    required_directories = {
+        parent
+        for path in trees | indexes | files | declared_paths
+        for parent in (path, *path.parents)
+    }
     with tempfile.TemporaryDirectory(prefix="toolkit-uv-") as temp:
         stage = Path(temp).resolve()
 
@@ -266,12 +315,23 @@ def stage_uv_workspace(root: Path) -> Iterator[Path]:
             here = Path(directory)
             skipped = _SKIP.intersection(names)
             for name in names:
+                if name in skipped:
+                    continue
                 path = here / name
                 if path == stage or _unusable_link(path):
                     skipped.add(name)
-                elif not path.is_dir() and (
-                    not path.is_file()
-                    or (path not in files and not os.access(path, os.R_OK))
+                elif path.is_dir():
+                    if os.access(path, os.R_OK | os.X_OK):
+                        continue
+                    if path in required_directories or _may_hide_workspace_member(
+                        path, trees
+                    ):
+                        raise PermissionError(
+                            errno.EACCES, os.strerror(errno.EACCES), path
+                        )
+                    skipped.add(name)
+                elif not path.is_file() or (
+                    path not in files and not os.access(path, os.R_OK)
                 ):
                     skipped.add(name)
             return skipped

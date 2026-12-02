@@ -1205,6 +1205,30 @@ def test_uv_scan_ignores_unreadable_unrelated_files_and_fifos(tmp_path, monkeypa
         assert "Permission denied" in depsync.scan_manifest(target)["error"]
 
 
+def test_uv_stage_skips_only_unreadable_directories_without_resolution_inputs(tmp_path):
+    root = _uv_project(tmp_path / "project")
+    private = root / "unreadable"
+    _uv_project(private / "local-package")
+    mode = private.stat().st_mode
+    private.chmod(0)
+    try:
+        if os.access(private, os.R_OK | os.X_OK):
+            pytest.skip("test requires an unreadable directory")
+        with depsync.stage_uv_workspace(root) as staged:
+            assert (staged / "pyproject.toml").is_file()
+            assert not (staged / private.name).exists()
+
+        (root / "pyproject.toml").write_text(
+            SAMPLE_PYPROJECT
+            + '\n[tool.uv.sources]\nfastapi = { path = "unreadable/local-package" }\n'
+        )
+        with pytest.raises(OSError, match="unreadable"):
+            with depsync.stage_uv_workspace(root):
+                pytest.fail("uv staging omitted a declared local package")
+    finally:
+        private.chmod(mode)
+
+
 @pytest.mark.parametrize(
     "dependent, mutual, floor",
     [
