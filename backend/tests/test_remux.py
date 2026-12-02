@@ -117,12 +117,12 @@ def test_remux_closes_process_pipes_after_progress_drops_reference(monkeypatch, 
 
 
 def test_scan_lists_videos_natural_sorted(client, tmp_path):
-    for name in ["ep10.mkv", "ep2.mkv", "ep1.mp4", "notes.txt"]:
+    for name in ["ep10.mkv", "Ep20.mkv", "ep2.mkv", "ep1.mp4", "notes.txt"]:
         (tmp_path / name).write_bytes(b"")
     resp = client.post("/api/remux/scan", json={"folder": str(tmp_path)})
     assert resp.status_code == 200
     videos = resp.json()["videos"]
-    assert [v["name"] for v in videos] == ["ep1.mp4", "ep2.mkv", "ep10.mkv"]
+    assert [v["name"] for v in videos] == ["ep1.mp4", "ep2.mkv", "ep10.mkv", "Ep20.mkv"]
     assert all(v["path"] == str(tmp_path / v["name"]) for v in videos)
 
 

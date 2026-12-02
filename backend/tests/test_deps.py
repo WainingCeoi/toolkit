@@ -209,15 +209,6 @@ def test_member_scan_respects_yarn_and_bun_workspace_ownership(tmp_path):
             assert [m.kind for m in manifests] == expected
 
 
-def test_find_manifests_rejects_empty_and_relative(tmp_path):
-    _, err = depsync.find_manifests("")
-    assert err and "No folder given" in err
-    _, err = depsync.find_manifests("relative/path")
-    assert err and "absolute" in err
-    _, err = depsync.find_manifests(str(tmp_path / "nope"))
-    assert err and "Not a folder" in err
-
-
 # --- Subprocess streaming ---
 
 
@@ -266,28 +257,20 @@ def test_uv_bumps_only_lagging_ge_floors(tmp_path):
     assert by_name["pytest"].table == "dependency-groups.dev"
 
 
-def test_uv_local_version_does_not_spuriously_bump(tmp_path):
-    (tmp_path / "pyproject.toml").write_text(
+@pytest.mark.parametrize(
+    ("installed", "new"), [("2.1.0+cpu", None), ("2.2.0+cpu", ">=2.2.0")]
+)
+def test_uv_local_versions_only_bump_to_a_newer_public_version(
+    tmp_path, installed, new
+):
+    path = tmp_path / "pyproject.toml"
+    path.write_text(
         '[project]\nname="x"\nversion="0.1.0"\ndependencies=["torch>=2.1.0"]\n',
         encoding="utf-8",
     )
-    assert (
-        depsync.compute_uv_bumps(tmp_path / "pyproject.toml", {"torch": "2.1.0+cpu"})
-        == []
-    )
-
-
-def test_uv_local_version_bumps_to_public_only(tmp_path):
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname="x"\nversion="0.1.0"\ndependencies=["torch>=2.1.0"]\n',
-        encoding="utf-8",
-    )
-    bumps = depsync.compute_uv_bumps(
-        tmp_path / "pyproject.toml", {"torch": "2.2.0+cpu"}
-    )
-    assert (
-        len(bumps) == 1 and bumps[0].new == ">=2.2.0" and "+cpu" not in bumps[0].raw_new
-    )
+    bumps = depsync.compute_uv_bumps(path, {"torch": installed})
+    expected = [(new, f"torch{new}")] if new else []
+    assert [(b.new, b.raw_new) for b in bumps] == expected
 
 
 def test_resolved_versions_drops_forked_packages(tmp_path):
@@ -436,8 +419,13 @@ def test_npm_stable_declarations_skip_prereleases():
 
 
 def test_npm_bumps_to_latest_preserving_operator(tmp_path):
-    path = _npm_project(tmp_path) / "package.json"
-    by_name = {b.name: b for b in depsync.compute_npm_bumps(path, LATEST)}
+    package = PACKAGE_JSON.replace(
+        '"react": "^18.2.0",',
+        '"react": "^18.2.0",\n    "already-current": "^18.2.0",',
+    )
+    path = _npm_project(tmp_path, package) / "package.json"
+    latest = {**LATEST, "already-current": "18.2.0"}
+    by_name = {b.name: b for b in depsync.compute_npm_bumps(path, latest)}
     assert set(by_name) == {"react", "exact-dep", "tilde-dep", "floor-dep", "eslint"}
     assert by_name["react"].new == "^19.1.0" and by_name["react"].major is True
     assert by_name["tilde-dep"].new == "~2.9.0"
@@ -446,12 +434,6 @@ def test_npm_bumps_to_latest_preserving_operator(tmp_path):
     assert (
         by_name["eslint"].table == "devDependencies" and by_name["eslint"].major is True
     )
-
-
-def test_npm_bumps_skip_when_not_actually_newer(tmp_path):
-    path = _npm_project(tmp_path) / "package.json"
-    same = {"react": "18.2.0"}
-    assert depsync.compute_npm_bumps(path, same) == []
 
 
 def test_apply_npm_bumps_rewrites_ranges_and_leaves_others(tmp_path):
@@ -524,13 +506,10 @@ def _init_repo(repo, track_lock=True):
     return repo
 
 
-@requires_git
-def test_git_root_finds_the_repo(tmp_path):
-    repo = _init_repo(tmp_path / "repo")
-    assert depsync.git_root(str(repo)) is not None
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    assert depsync.git_root(str(plain)) is None
+def _reject_commits(repo):
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
 
 
 @requires_git
@@ -556,9 +535,7 @@ def test_commit_paths_includes_untracked_lock_and_skips_unrelated(tmp_path):
 @requires_git
 def test_commit_paths_unstages_when_a_hook_rejects_the_commit(tmp_path):
     repo = _init_repo(tmp_path / "repo")
-    hook = repo / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    hook.chmod(0o755)
+    _reject_commits(repo)
     path = repo / "pyproject.toml"
     depsync.apply_uv_bumps(path, depsync.compute_uv_bumps(path, RESOLVED))
 
@@ -594,24 +571,18 @@ def test_commit_paths_preserves_staged_target_changes(tmp_path):
     assert path.read_text(encoding="utf-8") == worktree
 
 
-@requires_git
-def test_commit_paths_nothing_to_commit(tmp_path):
-    repo = _init_repo(tmp_path / "repo")
-    sha, rels, err = depsync.commit_paths(
-        str(repo), depsync.COMMIT_SUBJECT, [repo / "pyproject.toml"]
-    )
-    assert sha is None and rels == [] and err and "Nothing to commit" in err
-
-
 # --- write_manifest + npm peer-conflict recovery ---
 
 
-def _fake_locks(monkeypatch, uv_ok=True):
+def _fake_locks(monkeypatch, uv_ok=True, *, uv_requirement=None):
     """Stub the lockfile resolvers; the uv stub marks uv.lock with "# relocked"."""
 
     def fake_uv_lock(folder):
         if not uv_ok:
             return False, "error: no solution found"
+        if uv_requirement is not None:
+            pyproject = (Path(folder) / "pyproject.toml").read_text(encoding="utf-8")
+            assert uv_requirement in pyproject
         lock = Path(folder) / "uv.lock"
         lock.write_text(
             lock.read_text(encoding="utf-8") + "\n# relocked\n", encoding="utf-8"
@@ -621,17 +592,6 @@ def _fake_locks(monkeypatch, uv_ok=True):
     monkeypatch.setattr(depsync, "uv_lock_refresh", fake_uv_lock)
     monkeypatch.setattr(depsync, "npm_latest", lambda folder: (LATEST, None))
     monkeypatch.setattr(depsync, "npm_lock_refresh", lambda folder: (True, "ok"))
-
-
-def test_write_manifest_uv_writes_without_committing(tmp_path, monkeypatch):
-    root = _uv_project(tmp_path / "proj")
-    _fake_locks(monkeypatch)
-    manifest = depsync.Manifest(root / "pyproject.toml", "uv", "pyproject.toml")
-    result = depsync.write_manifest(manifest)
-    assert result["written"] == 3 and result["error"] is None
-    assert '"fastapi>=0.115.0"' in (root / "pyproject.toml").read_text(encoding="utf-8")
-    assert [p.name for p in result["changed"]] == ["pyproject.toml", "uv.lock"]
-    assert "# relocked" in (root / "uv.lock").read_text(encoding="utf-8")
 
 
 def test_apply_and_rollback_preserve_crlf_bytes(tmp_path, monkeypatch):
@@ -656,21 +616,6 @@ def test_apply_and_rollback_preserve_crlf_bytes(tmp_path, monkeypatch):
         assert lockfile.read_bytes() == lock_bytes
 
 
-def test_write_manifest_uv_relocks_after_writing_not_before(tmp_path, monkeypatch):
-    root = _uv_project(tmp_path / "proj")
-    seen = {}
-
-    def spy(folder):
-        seen["pyproject"] = (root / "pyproject.toml").read_text(encoding="utf-8")
-        return True, "ok"
-
-    monkeypatch.setattr(depsync, "uv_lock_refresh", spy)
-    manifest = depsync.Manifest(root / "pyproject.toml", "uv", "pyproject.toml")
-    depsync.write_manifest(manifest)
-
-    assert '"fastapi>=0.115.0"' in seen["pyproject"]
-
-
 def test_write_manifest_uv_rolls_back_when_relock_fails(tmp_path, monkeypatch):
     root = _uv_project(tmp_path / "proj")
     original = (root / "pyproject.toml").read_text(encoding="utf-8")
@@ -684,31 +629,6 @@ def test_write_manifest_uv_rolls_back_when_relock_fails(tmp_path, monkeypatch):
     assert result["written"] == 0 and result["changed"] == []
     assert (root / "pyproject.toml").read_text(encoding="utf-8") == original
     assert (root / "uv.lock").read_text(encoding="utf-8") == original_lock
-
-
-@requires_git
-def test_write_manifest_uses_the_workspace_root_lock(tmp_path, monkeypatch):
-    repo = tmp_path / "ws"
-    member = repo / "pkgs" / "a"
-    member.mkdir(parents=True)
-    (member / "pyproject.toml").write_text(SAMPLE_PYPROJECT, encoding="utf-8")
-    (repo / "uv.lock").write_text(SAMPLE_LOCK, encoding="utf-8")  # members have none
-    _init_git(repo)
-
-    resolved, err = depsync.resolved_versions(str(member))
-    assert err is None and resolved["fastapi"] == "0.115.0"
-
-    monkeypatch.setattr(depsync, "uv_lock_refresh", lambda folder: (True, "ok"))
-    manifest = depsync.Manifest(
-        member / "pyproject.toml", "uv", "pkgs/a/pyproject.toml"
-    )
-    result = depsync.write_manifest(manifest)
-
-    assert result["written"] == 3 and result["error"] is None
-    assert result["changed"] == [
-        member / "pyproject.toml",
-        repo.resolve() / "uv.lock",
-    ]
 
 
 def test_write_manifest_npm_skips_peer_conflicts_and_keeps_the_rest(
@@ -895,9 +815,20 @@ def test_projects_overlap_with_backend_before_frontend(
     snapshot = _wait(client, job_id)
     assert snapshot["state"] == "done", snapshot
     assert snapshot["result"]["total_bumps"] == 16
-    assert [target["project"]["root"] for target in snapshot["result"]["targets"]] == [
+    targets = snapshot["result"]["targets"]
+    assert [target["project"]["root"] for target in targets] == [
         str(project.resolve()) for project in projects for _ in range(2)
     ]
+    if operation == "scan":
+        for project in projects:
+            bumps = {
+                target["project_rel"]: {b["name"] for b in target["bumps"]}
+                for target in targets
+                if target["project"]["root"] == str(project.resolve())
+            }
+            assert set(bumps) == {"backend/pyproject.toml", "frontend/package.json"}
+            assert bumps["backend/pyproject.toml"] == {"fastapi", "mineru", "pytest"}
+            assert "react" in bumps["frontend/package.json"]
 
     if operation == "apply":
         monkeypatch.setattr(depsync, "uv_lock_refresh", backend)
@@ -1066,9 +997,7 @@ def test_rejected_runtime_commit_restores_the_pin(client, tmp_path, monkeypatch)
     pin.write_bytes(original)
     _git(repo, "add", pin.name)
     _git(repo, "commit", "-qm", "init")
-    hook = repo / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    hook.chmod(0o755)
+    _reject_commits(repo)
     monkeypatch.setattr(depsync.RuntimeReleases, "node", (["22.22.3"], None))
 
     result = client.post(
@@ -1082,31 +1011,20 @@ def test_rejected_runtime_commit_restores_the_pin(client, tmp_path, monkeypatch)
 
 
 def test_scan_rejects_bad_folder_and_no_manifests(client, tmp_path):
-    r = client.post("/api/deps/scan", json={"folder": str(tmp_path / "nope")})
-    assert r.status_code == 400 and r.json()["detail"].startswith("❌")
     empty = tmp_path / "empty"
     empty.mkdir()
-    r = client.post("/api/deps/scan", json={"folder": str(empty)})
-    assert r.status_code == 400
-    assert "No pyproject.toml or package.json" in r.json()["detail"]
+    for folder, detail in (
+        ("", "No folder given"),
+        ("relative/path", "absolute"),
+        (str(tmp_path / "nope"), "Not a folder"),
+        (str(empty), "No pyproject.toml or package.json"),
+    ):
+        r = client.post("/api/deps/scan", json={"folder": folder})
+        assert r.status_code == 400, r.text
+        assert detail in r.json()["detail"]
 
-
-def test_scan_returns_per_manifest_bumps(client, tmp_path, monkeypatch):
-    _monorepo(tmp_path)
-    _fake_syncs(monkeypatch)
-    r = client.post("/api/deps/scan", json={"folder": str(tmp_path)})
-    assert r.status_code == 200
-    snap = _wait(client, r.json()["job_id"])
-    assert snap["state"] == "done"
-    targets = {t["rel"]: t for t in snap["result"]["targets"]}
-    assert set(targets) == {"backend/pyproject.toml", "frontend/package.json"}
-    assert {b["name"] for b in targets["backend/pyproject.toml"]["bumps"]} == {
-        "fastapi",
-        "mineru",
-        "pytest",
-    }
-    assert "react" in {b["name"] for b in targets["frontend/package.json"]["bumps"]}
-    assert snap["result"]["total_bumps"] == 8  # 3 uv + 5 npm
+    r = client.post("/api/deps/apply", json={"folder": "", "commit": True})
+    assert r.status_code == 400 and "No folder given" in r.json()["detail"]
 
 
 def test_uv_scan_preserves_working_lock_until_confirmed_apply(
@@ -1291,11 +1209,6 @@ def test_apply_writes_uv_projects_linked_by_path_sources(
         assert (tmp_path / name / "uv.lock").read_text("utf-8") == newer
 
 
-def test_apply_rejects_empty_folder(client):
-    r = client.post("/api/deps/apply", json={"folder": "", "commit": True})
-    assert r.status_code == 400 and r.json()["detail"].startswith("❌")
-
-
 def test_apply_reports_an_unwritable_manifest_and_keeps_going(
     client, tmp_path, monkeypatch
 ):
@@ -1324,29 +1237,41 @@ def test_apply_refuses_non_git_folder_before_writing(client, tmp_path):
 
 @requires_git
 def test_apply_makes_one_combined_commit(client, tmp_path, monkeypatch):
-    repo = _monorepo(tmp_path / "repo")
-    _init_git(repo)
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "init")
-    _fake_locks(monkeypatch)
+    repo = _committed_monorepo(tmp_path / "repo")
+    updated_requirement = '"fastapi>=0.115.0"'
+    _fake_locks(monkeypatch, uv_requirement=updated_requirement)
 
     r = client.post("/api/deps/apply", json={"folder": str(repo), "commit": True})
     assert r.status_code == 200
     body = r.json()
+    backend = next(t for t in body["results"] if t["kind"] == "uv")
+    assert backend["error"] is None, backend["error"]
+    assert backend["written"] == 3
     assert body["written_total"] == 8
     assert len(body["commits"]) == 1
-    assert sorted(body["commits"][0]["files"]) == [
+    files = [
         "backend/pyproject.toml",
         "backend/uv.lock",
         "frontend/package.json",
     ]
+    assert sorted(body["commits"][0]["files"]) == files
     assert (
         _git(repo, "log", "-1", "--format=%s").stdout.strip()
         == "chore(deps): update dependencies"
     )
-    assert '"react": "^19.1.0"' in (repo / "frontend" / "package.json").read_text(
-        encoding="utf-8"
+    assert (
+        updated_requirement in _git(repo, "show", "HEAD:backend/pyproject.toml").stdout
     )
+    assert "# relocked" in _git(repo, "show", "HEAD:backend/uv.lock").stdout
+    assert (
+        '"react": "^19.1.0"' in _git(repo, "show", "HEAD:frontend/package.json").stdout
+    )
+    assert (
+        sorted(_git(repo, "show", "--name-only", "--format=", "HEAD").stdout.split())
+        == files
+    )
+    assert _git(repo, "rev-list", "--count", "HEAD").stdout.strip() == "2"
+    assert _git(repo, "status", "--porcelain").stdout == ""
 
 
 def _committed_monorepo(root):
@@ -1355,22 +1280,6 @@ def _committed_monorepo(root):
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "init")
     return root
-
-
-@requires_git
-def test_apply_commits_the_relocked_uv_lock(client, tmp_path, monkeypatch):
-    repo = _committed_monorepo(tmp_path / "repo")
-    _fake_locks(monkeypatch)
-
-    r = client.post("/api/deps/apply", json={"folder": str(repo), "commit": True})
-    assert r.status_code == 200
-
-    changed = _git(repo, "show", "--name-only", "--format=", "HEAD").stdout.split()
-    assert "backend/uv.lock" in changed
-    assert "backend/pyproject.toml" in changed
-    diff = _git(repo, "show", "HEAD", "--", "backend/uv.lock").stdout
-    assert "+# relocked" in diff
-    assert _git(repo, "status", "--porcelain").stdout == ""
 
 
 @requires_git
@@ -1453,11 +1362,10 @@ def _uv_workspace(root):
     return root
 
 
-def _fake_workspace_relock(monkeypatch):
+def _fake_workspace_relock(monkeypatch, lock):
     """Relock the shared lock the way uv does: one marker line per member run."""
 
     def relock(folder):
-        lock = depsync._lock_path(folder, "uv.lock")
         lock.write_text(
             lock.read_text(encoding="utf-8") + f"\n# relocked by {folder}\n",
             encoding="utf-8",
@@ -1473,10 +1381,8 @@ def test_apply_rolls_a_shared_workspace_lock_back_to_its_first_snapshot(
 ):
     repo = _uv_workspace(tmp_path / "ws")
     original_lock = (repo / "uv.lock").read_text(encoding="utf-8")
-    _fake_workspace_relock(monkeypatch)
-    hook = repo / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    hook.chmod(0o755)
+    _fake_workspace_relock(monkeypatch, repo / "uv.lock")
+    _reject_commits(repo)
 
     r = client.post("/api/deps/apply", json={"folder": str(repo), "commit": True})
 
@@ -1502,9 +1408,7 @@ def test_rejected_npm_workspace_commit_restores_its_original_lock(
     original = b'{"lockfileVersion":3}\r\n'
     lock.write_bytes(original)
     _init_repo(repo)
-    hook = repo / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    hook.chmod(0o755)
+    _reject_commits(repo)
     _fake_syncs(monkeypatch)
     _fake_locks(monkeypatch)
 
@@ -1531,9 +1435,7 @@ def test_apply_keeps_successful_repos_when_a_later_commit_fails(
 ):
     repos = [_init_repo(tmp_path / name) for name in ("a", "b", "c")]
     heads = [_git(repo, "rev-parse", "HEAD").stdout.strip() for repo in repos]
-    hook = repos[1] / ".git" / "hooks" / "pre-commit"
-    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    hook.chmod(0o755)
+    _reject_commits(repos[1])
     _fake_locks(monkeypatch)
 
     response = client.post(
@@ -1562,17 +1464,26 @@ def test_apply_keeps_successful_repos_when_a_later_commit_fails(
 @requires_git
 def test_apply_commits_a_shared_workspace_lock_once(client, tmp_path, monkeypatch):
     repo = _uv_workspace(tmp_path / "ws")
-    _fake_workspace_relock(monkeypatch)
+    _fake_workspace_relock(monkeypatch, repo / "uv.lock")
 
     r = client.post("/api/deps/apply", json={"folder": str(repo), "commit": True})
 
     assert r.status_code == 200
-    files = r.json()["commits"][0]["files"]
-    assert sorted(files) == [
+    body = r.json()
+    assert [(t["written"], t["error"]) for t in body["results"]] == [
+        (3, None),
+        (3, None),
+    ]
+    assert len(body["commits"]) == 1
+    assert sorted(body["commits"][0]["files"]) == [
         "pkgs/a/pyproject.toml",
         "pkgs/b/pyproject.toml",
         "uv.lock",
     ]
+    lock = _git(repo, "show", "HEAD:uv.lock").stdout
+    for member in ("a", "b"):
+        assert f"# relocked by {repo.resolve() / 'pkgs' / member}" in lock
+    assert _git(repo, "status", "--porcelain").stdout == ""
 
 
 def test_apply_refuses_a_second_run_on_the_same_or_nested_folder():

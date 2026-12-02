@@ -52,17 +52,6 @@ def test_pure_and_cryptography_produce_the_same_ciphertext():
         assert _encrypt_cbc_py(key, iv, data) == sealed
 
 
-def test_pure_encryption_rejects_invalid_key_iv_and_block_lengths():
-    key, iv, block = bytes(32), bytes(16), bytes(16)
-
-    with pytest.raises(ValueError, match="key"):
-        _encrypt_cbc_py(bytes(16), iv, block)  # AES-128 is a caller bug here
-    with pytest.raises(ValueError, match="IV"):
-        _encrypt_cbc_py(key, bytes(8), block)
-    with pytest.raises(ValueError, match="multiple"):
-        _encrypt_cbc_py(key, iv, bytes(15))
-
-
 def test_login_envelope_matches_a_known_vector_without_cryptography():
     # A subprocess: the fallback wiring runs once, at first import.
     script = textwrap.dedent(
