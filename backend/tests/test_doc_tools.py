@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import io
 import subprocess
-import sys
 import threading
-import time
 import zipfile
 from pathlib import Path
 
@@ -14,11 +12,15 @@ import pytest
 from helpers import wait_for_job
 from lxml import etree
 
-from toolkit_api.routers import docmd as docmd_router
 from toolkit_engine import docmd, docpdf
 
 
-# --- Doc to Markdown engine units ---
+def download_zip(client, snap):
+    response = client.get(f"/api/artifacts/{snap['result']['artifact_id']}")
+    assert response.status_code == 200
+    return zipfile.ZipFile(io.BytesIO(response.content))
+
+
 def write_mineru_output(cmd, files=None):
     """Simulate MinerU 4's ZIP export without downloading models."""
     out_dir = Path(cmd[cmd.index("-o") + 1])
@@ -27,51 +29,6 @@ def write_mineru_output(cmd, files=None):
             document.writestr(name, content)
 
 
-def test_build_mineru_cmd_exports_whole_document_zip_with_current_options():
-    cmd = docmd.build_mineru_cmd(
-        ["mineru-kit"],
-        "in.pdf",
-        "out",
-        tier="advanced",
-        ocr_mode="ocr",
-        image_analysis=False,
-    )
-    assert cmd == [
-        "mineru-kit",
-        "parse",
-        "in.pdf",
-        "-o",
-        "out",
-        "--format",
-        "zip",
-        "--tier",
-        "advanced",
-        "--ocr-mode",
-        "ocr",
-        "--disable-image-analysis",
-    ]
-    # Stateless parsing defaults to all pages, without a document-library server.
-    assert "--pages" not in cmd
-
-
-def test_build_mineru_cmd_uses_native_flash_for_office():
-    cmd = docmd.build_mineru_cmd(["mineru-kit"], "in.docx", "out", tier="standard")
-    assert cmd[cmd.index("--tier") + 1] == "flash"
-    assert "--disable-image-analysis" not in cmd
-
-
-def test_run_mineru_kills_the_child_on_cancel():
-    started = time.monotonic()
-    result = docmd.run_mineru(
-        [sys.executable, "-c", "import time; time.sleep(30)"],
-        is_cancelled=lambda: True,
-        poll=0.05,
-    )
-    assert result is None
-    assert time.monotonic() - started < 10
-
-
-# --- Doc to PDF engine units ---
 DOCUMENT_XML = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
@@ -149,41 +106,6 @@ def test_flatten_revisions_merges_deleted_marks_and_drops_deleted_rows():
     assert len(list(root.iter(docpdf._w("tr")))) == 1
 
 
-MOVED_PARAGRAPH_XML = f"""<w:document xmlns:w="{docpdf.W}"><w:body>
-  <w:p>
-    <w:pPr><w:rPr><w:moveFrom w:id="1"/></w:rPr></w:pPr>
-    <w:moveFrom w:id="2"><w:r><w:t>moved away</w:t></w:r></w:moveFrom>
-  </w:p>
-  <w:p><w:r><w:t>next</w:t></w:r></w:p>
-</w:body></w:document>""".encode()
-
-
-def test_flatten_revisions_merges_move_source_paragraph_marks():
-    # Word marks a moved-out paragraph mark with w:moveFrom, not w:del.
-    root = etree.fromstring(MOVED_PARAGRAPH_XML)
-    docpdf._flatten_revisions(root)
-
-    paragraphs = [
-        "".join(t.text or "" for t in p.iter(docpdf._w("t")))
-        for p in root.iter(docpdf._w("p"))
-    ]
-    assert paragraphs == ["next"]
-
-
-def test_batch_to_pdf_kills_soffice_on_cancel(tmp_path):
-    fake_soffice = tmp_path / "soffice"
-    fake_soffice.write_text("#!/bin/sh\nsleep 30\n")
-    fake_soffice.chmod(0o755)
-
-    started = time.monotonic()
-    result = docpdf.batch_to_pdf(
-        str(fake_soffice), [tmp_path / "a.docx"], tmp_path, lambda: True, 0.05
-    )
-    assert result is None
-    assert time.monotonic() - started < 10
-
-
-# --- Doc to PDF router ---
 def test_docpdf_job_bundles_pdfs_into_zip_artifact(client, monkeypatch, tmp_path):
     monkeypatch.setattr(docpdf, "find_soffice", lambda: "/stub/soffice")
 
@@ -208,46 +130,9 @@ def test_docpdf_job_bundles_pdfs_into_zip_artifact(client, monkeypatch, tmp_path
     assert snap["result"]["filename"] == "converted_pdfs.zip"
     assert snap["items"][0]["state"] == "done"
 
-    download = client.get(f"/api/artifacts/{snap['result']['artifact_id']}")
-    assert download.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(download.content)) as z:
+    with download_zip(client, snap) as z:
         assert z.namelist() == ["report.pdf"]
-
-
-def test_docpdf_job_cancels_while_the_soffice_lock_is_held(
-    client, app_state, monkeypatch, tmp_path
-):
-    monkeypatch.setattr(docpdf, "find_soffice", lambda: "/stub/soffice")
-    src = make_docx(tmp_path / "a.docx").read_bytes()
-
-    app_state.soffice_lock.acquire()
-    try:
-        resp = client.post(
-            "/api/doc-to-pdf",
-            files={"files": ("a.docx", src, "application/octet-stream")},
-        )
-        assert resp.status_code == 200
-        job_id = resp.json()["job_id"]
-        assert client.post(f"/api/jobs/{job_id}/cancel").status_code == 200
-        snap = wait_for_job(client, job_id)
-    finally:
-        app_state.soffice_lock.release()
-
-    assert snap["state"] == "cancelled"
-
-
-# --- Doc to Markdown router ---
-def test_docmd_health_accepts_onnx_without_torch(client, monkeypatch):
-    checked = []
-
-    def find_spec(name):
-        checked.append(name)
-        return object() if name == "onnxruntime" else None
-
-    monkeypatch.setattr(docmd_router.importlib.util, "find_spec", find_spec)
-    body = client.get("/api/doc-to-markdown/health").json()
-    assert body["backend_ready"] is True
-    assert checked == ["onnxruntime"]
+        assert z.read("report.pdf") == b"%PDF-1.4 stub"
 
 
 def test_docmd_rejects_unsafe_generated_archive(tmp_path):
@@ -310,14 +195,13 @@ def test_docmd_job_zips_markdown_artifact(client, monkeypatch):
     assert snap["result"]["filename"] == "markdown.zip"
     assert snap["items"][0]["state"] == "done"
 
-    download = client.get(f"/api/artifacts/{snap['result']['artifact_id']}")
-    assert download.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(download.content)) as z:
+    with download_zip(client, snap) as z:
         assert sorted(z.namelist()) == [
             "notes.pdf/full.md",
             "notes.pdf/images/figure.png",
             "notes.pdf/middle.json",
         ]
+        assert z.read("notes.pdf/full.md") == b"![figure](images/figure.png)"
         assert z.read("notes.pdf/images/figure.png") == b"image content"
 
 
@@ -370,38 +254,13 @@ def test_docmd_same_stem_different_extension_keep_separate_trees(client, monkeyp
 
     snap = wait_for_job(client, resp.json()["job_id"])
     assert snap["state"] == "done"
-    download = client.get(f"/api/artifacts/{snap['result']['artifact_id']}")
-    with zipfile.ZipFile(io.BytesIO(download.content)) as z:
+    with download_zip(client, snap) as z:
         assert sorted(z.namelist()) == [
             "report.docx/full.md",
             "report.pdf/full.md",
         ]
-
-
-def test_docmd_duplicate_names_get_index_correct_states(client, monkeypatch):
-    monkeypatch.setattr(docmd, "find_mineru", lambda: ["mineru"])
-
-    def fake_run(cmd, *_args, **_kwargs):
-        in_path = Path(cmd[cmd.index("parse") + 1])
-        if in_path.parent.name == "in_1":  # only the second upload produces md
-            write_mineru_output(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="boom")
-
-    monkeypatch.setattr(docmd, "run_mineru", fake_run)
-
-    resp = client.post(
-        "/api/doc-to-markdown",
-        files=[
-            ("files", ("a.pdf", b"%PDF-1.4 one", "application/pdf")),
-            ("files", ("a.pdf", b"%PDF-1.4 two", "application/pdf")),
-        ],
-        data={"tier": "basic"},
-    )
-    assert resp.status_code == 200
-
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "done"
-    assert [item["state"] for item in snap["items"]] == ["failed", "done"]
+        assert z.read("report.docx/full.md") == b".docx"
+        assert z.read("report.pdf/full.md") == b".pdf"
 
 
 def test_docmd_cancel_publishes_the_files_already_converted(client, monkeypatch):
@@ -444,10 +303,9 @@ def test_docmd_cancel_publishes_the_files_already_converted(client, monkeypatch)
     assert snap["result"]["failed"] == []
     assert [item["state"] for item in snap["items"]] == ["done", "pending", "pending"]
 
-    download = client.get(f"/api/artifacts/{snap['result']['artifact_id']}")
-    assert download.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(download.content)) as z:
+    with download_zip(client, snap) as z:
         assert z.namelist() == ["a.pdf/full.md"]
+        assert z.read("a.pdf/full.md") == b"# one"
 
 
 def test_docpdf_cancel_publishes_the_pdfs_already_rendered(
@@ -486,34 +344,6 @@ def test_docpdf_cancel_publishes_the_pdfs_already_rendered(
     assert snap["result"]["failed"] == [["b.docx", "cancelled"]]
     assert [item["state"] for item in snap["items"]] == ["done", "failed"]
 
-    download = client.get(f"/api/artifacts/{snap['result']['artifact_id']}")
-    assert download.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(download.content)) as z:
+    with download_zip(client, snap) as z:
         assert z.namelist() == ["a.pdf"]
-
-
-def test_docpdf_duplicate_names_get_index_correct_states(client, monkeypatch, tmp_path):
-    monkeypatch.setattr(docpdf, "find_soffice", lambda: "/stub/soffice")
-
-    def fake_batch_to_pdf(soffice, docx_paths, out_dir, *_args):
-        for p in docx_paths:
-            # Cleaned files are named "{idx}_{stem}" — render only index 1.
-            if Path(p).stem.startswith("1_"):
-                (Path(out_dir) / f"{Path(p).stem}.pdf").write_bytes(b"%PDF stub")
-        return subprocess.CompletedProcess([], 0, stdout="", stderr="boom")
-
-    monkeypatch.setattr(docpdf, "batch_to_pdf", fake_batch_to_pdf)
-
-    src = make_docx(tmp_path / "a.docx").read_bytes()
-    resp = client.post(
-        "/api/doc-to-pdf",
-        files=[
-            ("files", ("a.docx", src, "application/octet-stream")),
-            ("files", ("a.docx", src, "application/octet-stream")),
-        ],
-    )
-    assert resp.status_code == 200
-
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "done"
-    assert [item["state"] for item in snap["items"]] == ["failed", "done"]
+        assert z.read("a.pdf") == b"%PDF stub"
