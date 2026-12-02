@@ -1005,8 +1005,15 @@ def commit_paths(
 # --- Runtime pins ---
 
 
+def _toml_table(data: dict, key: str) -> dict:
+    table = data.get(key, {})
+    if not isinstance(table, dict):
+        raise ValueError(f"Expected {key} to be a TOML table.")
+    return table
+
+
 def _requires_python(data: dict) -> str:
-    return data.get("project", {}).get("requires-python", "")
+    return _toml_table(data, "project").get("requires-python", "")
 
 
 def _python_requirement(folder: Path) -> SpecifierSet:
@@ -1018,7 +1025,7 @@ def _python_requirement(folder: Path) -> SpecifierSet:
         data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
         if nearest is None:
             nearest = _requires_python(data)
-        if "workspace" not in data.get("tool", {}).get("uv", {}):
+        if "workspace" not in _toml_table(_toml_table(data, "tool"), "uv"):
             continue
         # uv combines the Python requirements of all workspace members.
         proc = subprocess.run(

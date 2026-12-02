@@ -985,6 +985,26 @@ def test_apply_serializes_projects_sharing_a_pnpm_lock(client, tmp_path, monkeyp
     assert lock.read_text(encoding="utf-8") == "alpha\nbeta\n"
 
 
+def test_scan_keeps_other_runtime_pins_when_project_settings_are_malformed(
+    client, tmp_path, monkeypatch
+):
+    for name in ("bad", "good"):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / ".python-version").write_text("3.14.0")
+    (tmp_path / "bad/pyproject.toml").write_text('project = "oops"\n[tool.poetry]\n')
+    monkeypatch.setattr(
+        depsync.RuntimeReleases, "python", lambda *_: (["3.14.1"], None)
+    )
+
+    scan = client.post("/api/deps/scan", json={"folder": str(tmp_path)})
+    snapshot = _wait(client, scan.json()["job_id"])
+    assert snapshot["state"] == "done", snapshot["error"]
+    targets = {t["rel"]: t for t in snapshot["result"]["targets"]}
+    assert "Could not read runtime settings" in targets["bad/.python-version"]["error"]
+    assert [b["new"] for b in targets["good/.python-version"]["bumps"]] == ["3.14.1"]
+
+
 def test_runtime_updates_only_choose_compatible_stable_patches(
     client, tmp_path, monkeypatch
 ):
