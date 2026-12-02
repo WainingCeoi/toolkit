@@ -428,6 +428,13 @@ def test_npm_scan_checks_omitted_workspace_dependencies(tmp_path, monkeypatch):
 # --- npm: bump rules ---
 
 
+def test_npm_stable_declarations_skip_prereleases():
+    for stable in ("^1.2.3", "^1.2.3+linux-x64"):
+        assert depsync._npm_bump("dependencies", "x", stable, "1.2.4-rc.1") is None
+    bump = depsync._npm_bump("dependencies", "x", "^1.2.3-rc.1", "1.2.4-rc.1")
+    assert bump is not None and bump.new == "^1.2.4-rc.1"
+
+
 def test_npm_bumps_to_latest_preserving_operator(tmp_path):
     path = _npm_project(tmp_path) / "package.json"
     by_name = {b.name: b for b in depsync.compute_npm_bumps(path, LATEST)}

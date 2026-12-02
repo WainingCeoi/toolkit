@@ -837,6 +837,9 @@ def _npm_bump(table: str, name: str, declared, latest: str) -> Bump | None:
     if match is None:
         return None  # complex range / dist-tag / url / workspace — leave alone
     operator, current = match.group(1) or "", match.group(2)
+    # A hyphen in build metadata does not mark a prerelease.
+    if "-" in latest.partition("+")[0] and "-" not in current.partition("+")[0]:
+        return None
     if _semver_release(latest) <= _semver_release(current):
         return None
     old = declared.strip()
