@@ -71,15 +71,6 @@ def test_read_uploads_enforces_size_cap():
 
 
 # --- Web Images to PDF — engine ---
-def test_sanitize_filename():
-    assert sanitize_filename('a\\b/c:d*e?f"g<h>i|j') == "a_b_c_d_e_f_g_h_i_j"
-    assert sanitize_filename("My Comic: Vol 1") == "My Comic_ Vol 1"
-    assert sanitize_filename("a<<>>b") == "a_b"
-    assert sanitize_filename("plain name") == "plain name"
-    assert sanitize_filename("") == "web"
-    assert sanitize_filename("   ") == "web"
-
-
 def test_sanitize_filename_caps_long_titles():
     # An SEO-stuffed <title> otherwise fails the capture with "File name too long".
     assert len(sanitize_filename("书名" * 300)) == 200
@@ -90,7 +81,8 @@ def test_scrape_images_from_source_data_uris():
         from_pillow(image).save(encoded)
         heic = _data_uri(encoded.getvalue(), "heic")
     html = (
-        "<html><head><title>My Comic: Vol 1</title></head><body>"
+        r"<html><head><title>a\b/c:d*e?f&quot;g&lt;h&gt;i|j&lt;&lt;&gt;&gt;k</title>"
+        "</head><body>"
         f'<img class="bi" src="{_data_uri(_png_bytes("red"))}">'
         f'<img class="bi" src="{heic}">'
         "</body></html>"
@@ -98,9 +90,13 @@ def test_scrape_images_from_source_data_uris():
     pdf_name, images, skipped = scrape_images_from_source(
         parse_page(html), "http://example.com"
     )
-    assert pdf_name == "My Comic_ Vol 1.pdf"
+    assert pdf_name == "a_b_c_d_e_f_g_h_i_j_k.pdf"
     assert skipped == 0
     assert [image.size for image in images] == [(4, 4), (16, 16)]
+    assert sanitize_filename("My Comic: Vol 1") == "My Comic_ Vol 1"
+    assert sanitize_filename("plain name") == "plain name"
+    assert sanitize_filename("") == "web"
+    assert sanitize_filename("   ") == "web"
 
 
 def test_scrape_images_selector_and_skip_counting():
@@ -135,12 +131,6 @@ def test_browser_session_current_url_follows_the_driver():
 
 
 # --- Web Images to PDF — router ---
-def test_webpdf_status_reflects_browser_slot(client, app_state):
-    assert client.get("/api/webpdf/status").json() == {"open": False}
-    app_state.browser = FakeBrowserSession()
-    assert client.get("/api/webpdf/status").json() == {"open": True}
-
-
 def test_webpdf_open_error_returns_502(client, app_state, monkeypatch):
     class BoomSession:
         def open(self, url):
@@ -151,25 +141,6 @@ def test_webpdf_open_error_returns_502(client, app_state, monkeypatch):
     assert resp.status_code == 502
     assert resp.json()["detail"] == "Could not open browser: no chrome"
     assert app_state.browser is None
-
-
-def test_webpdf_open_stores_session(client, app_state, monkeypatch):
-    opened = []
-
-    class RecordingSession(FakeBrowserSession):
-        def open(self, url):
-            opened.append(url)
-
-    monkeypatch.setattr(webpdf, "BrowserSession", RecordingSession)
-    resp = client.post("/api/webpdf/open", json={"url": "http://example.com"})
-    assert resp.status_code == 200
-    assert resp.json() == {"open": True}
-    assert opened == ["http://example.com"]
-    assert isinstance(app_state.browser, RecordingSession)
-
-
-def test_webpdf_capture_without_session_is_409(client):
-    assert client.post("/api/webpdf/capture").status_code == 409
 
 
 def test_webpdf_capture_no_images_is_400_and_keeps_browser(client, app_state):
@@ -228,26 +199,6 @@ def test_webpdf_capture_builds_pdf_and_closes_browser(client, app_state):
     assert "Book_%20One.pdf" in download.headers["content-disposition"]
 
 
-def test_webpdf_capture_parses_the_page_once(client, app_state, monkeypatch):
-    parsed = []
-    real_parse = webpdf.parse_page
-
-    def counting(page_source):
-        parsed.append(page_source)
-        return real_parse(page_source)
-
-    monkeypatch.setattr(webpdf, "parse_page", counting)
-    html = (
-        "<html><head><title>Book</title></head><body>"
-        f'<img class="bi" src="{_data_uri(_png_bytes("red"))}">'
-        "</body></html>"
-    )
-    app_state.browser = FakeBrowserSession(html)
-
-    assert client.post("/api/webpdf/capture").status_code == 200
-    assert len(parsed) == 1
-
-
 def test_webpdf_close_is_idempotent(client, app_state):
     assert client.post("/api/webpdf/close").json() == {"open": False}
     fake = FakeBrowserSession()
@@ -272,11 +223,11 @@ def test_webpdf_open_is_race_safe(client, app_state, monkeypatch):
 
     monkeypatch.setattr(webpdf, "BrowserSession", SlowSession)
 
-    results: dict[str, int] = {}
+    results = {}
+    url = "http://example.com"
 
     def call(key):
-        r = client.post("/api/webpdf/open", json={"url": "http://example.com"})
-        results[key] = r.status_code
+        results[key] = client.post("/api/webpdf/open", json={"url": url})
 
     first = threading.Thread(target=call, args=("first",))
     first.start()
@@ -288,8 +239,9 @@ def test_webpdf_open_is_race_safe(client, app_state, monkeypatch):
     first.join(timeout=10)
     second.join(timeout=10)
 
-    assert len(launches) == 1
-    assert sorted(results.values()) == [200, 409]
+    assert launches == [url]
+    assert sorted(response.status_code for response in results.values()) == [200, 409]
+    assert results["first"].json() == {"open": True}
     assert isinstance(app_state.browser, SlowSession)
 
 

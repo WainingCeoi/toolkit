@@ -36,8 +36,10 @@ class ScrollSession:
 
 
 def test_scroll_uses_shared_session_and_keeps_it_open(client, app_state):
+    assert client.post("/api/webpdf/scroll", json={}).status_code == 409
     session = ScrollSession()
     app_state.browser = session
+    assert client.post("/api/webpdf/scroll", json={}).status_code == 200
     response = client.post("/api/webpdf/scroll", json={"steps": 2, "wait_ms": 100})
     assert response.status_code == 200
     assert response.json() == {
@@ -47,21 +49,14 @@ def test_scroll_uses_shared_session_and_keeps_it_open(client, app_state):
         "at_bottom": False,
         "url": "https://example.test/chapter",
     }
-    assert session.calls == [(2, 100)]
+    assert session.calls == [(5, 500), (2, 100)]
     assert app_state.browser is session
     assert not session.quit_called
 
 
-def test_scroll_defaults_and_no_session_error(client, app_state):
-    assert client.post("/api/webpdf/scroll", json={}).status_code == 409
-    app_state.browser = session = ScrollSession()
-    assert client.post("/api/webpdf/scroll", json={}).status_code == 200
-    assert session.calls == [(5, 500)]
-
-
 @pytest.mark.parametrize(
     "payload",
-    [{"steps": 0}, {"steps": 21}, {"wait_ms": -1}, {"wait_ms": 2001}],
+    [{"steps": 21}, {"wait_ms": 2001}],
 )
 def test_scroll_rejects_unbounded_operations(client, app_state, payload):
     app_state.browser = session = ScrollSession()

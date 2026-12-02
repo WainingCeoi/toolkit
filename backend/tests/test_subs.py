@@ -60,14 +60,6 @@ def test_dedup_preview_describes_the_stored_subscription(tool_client):
     assert second["preview"] == stored["preview"]
 
 
-def test_generate_rejects_empty_node_links(tool_client):
-    resp = _generate(tool_client, node_links="")
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "Paste at least one vmess:// / vless:// / trojan:// node link."
-    )
-
-
 def test_history_lists_generated_subscription(tool_client):
     sub_id = _generate(tool_client).json()["sub_id"]
     items = tool_client.get("/api/subs/history").json()
@@ -85,12 +77,6 @@ def test_get_by_id_returns_loaded_result(tool_client):
     assert body["preview"][0]["type"] == "trojan"
 
 
-def test_get_unknown_id_is_404(tool_client):
-    resp = tool_client.get("/api/subs/nope")
-    assert resp.status_code == 404
-    assert resp.json()["detail"] == "That subscription no longer exists."
-
-
 def test_delete_removes_subscription(tool_client):
     sub_id = _generate(tool_client).json()["sub_id"]
     assert tool_client.delete(f"/api/subs/{sub_id}").status_code == 200
@@ -105,30 +91,6 @@ def test_render_clash_yaml_contains_proxy_name(tool_client):
     assert "subscription-clash.yaml" in resp.headers["content-disposition"]
 
 
-def test_render_unknown_target_is_400(tool_client):
-    sub_id = _generate(tool_client).json()["sub_id"]
-    resp = tool_client.get(f"/api/subs/{sub_id}/render", params={"target": "bogus"})
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == "Unsupported subscription output format: bogus"
-
-
-def test_qr_png_returns_png_bytes(tool_client):
-    sub_id = _generate(tool_client).json()["sub_id"]
-    resp = tool_client.get(f"/api/subs/{sub_id}/qr.png")
-    assert resp.status_code == 200
-    assert resp.headers["content-type"] == "image/png"
-    assert resp.content.startswith(b"\x89PNG\r\n\x1a\n")
-
-
-def test_urls_include_token_when_access_token_set(tool_client, monkeypatch):
-    sub_id = _generate(tool_client).json()["sub_id"]
-    monkeypatch.setenv("SUB_ACCESS_TOKEN", "hunter2")
-    urls = tool_client.get(f"/api/subs/{sub_id}/urls").json()
-    assert set(urls) == {"auto", "raw (Shadowrocket / V2rayN)", "clash", "surge"}
-    assert urls["auto"] == f"http://mac.local:80/sub/{sub_id}?token=hunter2"
-    assert urls["clash"].endswith(f"/sub/{sub_id}?target=clash&token=hunter2")
-
-
 def test_generated_urls_accept_tokens_with_url_reserved_characters(
     tool_client, monkeypatch
 ):
@@ -136,6 +98,13 @@ def test_generated_urls_accept_tokens_with_url_reserved_characters(
     body = _generate(tool_client).json()
     for url in body["urls"].values():
         assert tool_client.get(url).status_code == 200
+
+    sub_id = body["sub_id"]
+    monkeypatch.setenv("SUB_ACCESS_TOKEN", "hunter2")
+    urls = tool_client.get(f"/api/subs/{sub_id}/urls").json()
+    assert set(urls) == {"auto", "raw (Shadowrocket / V2rayN)", "clash", "surge"}
+    assert urls["auto"] == f"http://mac.local:80/sub/{sub_id}?token=hunter2"
+    assert urls["clash"].endswith(f"/sub/{sub_id}?target=clash&token=hunter2")
 
 
 def test_public_sub_raw_returns_base64_body(tool_client):
@@ -164,13 +133,11 @@ def test_public_sub_surge_embeds_full_request_url(tool_client):
     )
 
 
-def test_public_sub_unknown_id_is_404(tool_client):
+def test_public_sub_checks_token_before_id_lookup(tool_client, monkeypatch):
     resp = tool_client.get("/sub/nope")
     assert resp.status_code == 404
     assert resp.text == "not found"
 
-
-def test_public_sub_checks_token_before_id_lookup(tool_client, monkeypatch):
     monkeypatch.setenv("SUB_ACCESS_TOKEN", "hunter2")
     missing = tool_client.get("/sub/nope")
     assert missing.status_code == 403

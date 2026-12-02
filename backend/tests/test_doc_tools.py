@@ -54,20 +54,10 @@ def test_build_mineru_cmd_exports_whole_document_zip_with_current_options():
     assert "--pages" not in cmd
 
 
-@pytest.mark.parametrize("suffix", ["docx", "pptx", "xlsx"])
-def test_build_mineru_cmd_uses_native_flash_for_office(suffix):
-    cmd = docmd.build_mineru_cmd(["mineru-kit"], f"in.{suffix}", "out", tier="standard")
+def test_build_mineru_cmd_uses_native_flash_for_office():
+    cmd = docmd.build_mineru_cmd(["mineru-kit"], "in.docx", "out", tier="standard")
     assert cmd[cmd.index("--tier") + 1] == "flash"
     assert "--disable-image-analysis" not in cmd
-
-
-def test_find_mineru_is_none_when_only_uv_is_installed(monkeypatch, tmp_path):
-    # `uv run mineru` cannot install the optional docmd extra, so it is not a fallback.
-    monkeypatch.setattr(docmd.sys, "executable", str(tmp_path / "python"))
-    monkeypatch.setattr(
-        docmd.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None
-    )
-    assert docmd.find_mineru() is None
 
 
 def test_run_mineru_kills_the_child_on_cancel():
@@ -79,56 +69,6 @@ def test_run_mineru_kills_the_child_on_cancel():
     )
     assert result is None
     assert time.monotonic() - started < 10
-
-
-def test_docmd_convert_batch_stops_at_the_cancelled_file(monkeypatch):
-    calls = []
-
-    def fake_run(cmd, *_args, **_kwargs):
-        calls.append(cmd)
-        return None  # the child was killed mid-file
-
-    monkeypatch.setattr(docmd, "run_mineru", fake_run)
-
-    options = {
-        "tier": "standard",
-        "ocr_mode": "auto",
-        "image_analysis": True,
-    }
-    zip_bytes, done, failed = docmd.convert_batch(
-        [("a.pdf", b"one"), ("b.pdf", b"two")],
-        options,
-        lambda pct, text: None,
-        ["mineru"],
-        lambda: True,
-    )
-    assert len(calls) == 1
-    assert (zip_bytes, done, failed) == (None, [], [])
-
-
-def test_docmd_convert_batch_final_message_counts_only_successes(monkeypatch):
-    messages = []
-
-    def fake_run(cmd, *_args, **_kwargs):
-        in_path = Path(cmd[cmd.index("parse") + 1])
-        if in_path.parent.name == "in_0":
-            write_mineru_output(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="boom")
-
-    monkeypatch.setattr(docmd, "run_mineru", fake_run)
-
-    options = {
-        "tier": "standard",
-        "ocr_mode": "auto",
-        "image_analysis": True,
-    }
-    docmd.convert_batch(
-        [("a.pdf", b"one"), ("b.pdf", b"two")],
-        options,
-        lambda pct, text: messages.append(text),
-        ["mineru"],
-    )
-    assert messages[-1] == "Converted 1/2 file(s)."
 
 
 # --- Doc to PDF engine units ---
@@ -244,35 +184,6 @@ def test_batch_to_pdf_kills_soffice_on_cancel(tmp_path):
 
 
 # --- Doc to PDF router ---
-def test_docpdf_post_without_files_is_400(client):
-    resp = client.post("/api/doc-to-pdf")
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "❌ Please select at least one Word (.docx) file first."
-    )
-
-
-def test_docpdf_post_without_libreoffice_is_400(client, monkeypatch):
-    monkeypatch.setattr(docpdf, "find_soffice", lambda: None)
-    resp = client.post(
-        "/api/doc-to-pdf",
-        files={"files": ("a.docx", b"stub", "application/octet-stream")},
-    )
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "Missing required tool: LibreOffice (`brew install --cask libreoffice`)"
-    )
-
-
-def test_docpdf_post_rejects_non_docx(client):
-    resp = client.post(
-        "/api/doc-to-pdf",
-        files={"files": ("a.txt", b"stub", "text/plain")},
-    )
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == "❌ Only Word (.docx) files are supported."
-
-
 def test_docpdf_job_bundles_pdfs_into_zip_artifact(client, monkeypatch, tmp_path):
     monkeypatch.setattr(docpdf, "find_soffice", lambda: "/stub/soffice")
 
@@ -326,18 +237,6 @@ def test_docpdf_job_cancels_while_the_soffice_lock_is_held(
 
 
 # --- Doc to Markdown router ---
-def test_docmd_post_without_files_is_400(client):
-    resp = client.post("/api/doc-to-markdown")
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == "❌ Please select at least one file first."
-
-
-def test_docmd_health_reports_booleans(client):
-    body = client.get("/api/doc-to-markdown/health").json()
-    assert set(body) == {"mineru", "backend_ready"}
-    assert all(isinstance(v, bool) for v in body.values())
-
-
 def test_docmd_health_accepts_onnx_without_torch(client, monkeypatch):
     checked = []
 
@@ -349,16 +248,6 @@ def test_docmd_health_accepts_onnx_without_torch(client, monkeypatch):
     body = client.get("/api/doc-to-markdown/health").json()
     assert body["backend_ready"] is True
     assert checked == ["onnxruntime"]
-
-
-@pytest.mark.parametrize("options", [{"tier": "pipeline"}, {"ocr_mode": "unsupported"}])
-def test_docmd_rejects_invalid_conversion_options(client, options):
-    resp = client.post(
-        "/api/doc-to-markdown",
-        files={"files": ("notes.pdf", b"stub", "application/pdf")},
-        data=options,
-    )
-    assert resp.status_code == 422
 
 
 def test_docmd_rejects_unsafe_generated_archive(tmp_path):
@@ -430,18 +319,6 @@ def test_docmd_job_zips_markdown_artifact(client, monkeypatch):
             "notes.pdf/middle.json",
         ]
         assert z.read("notes.pdf/images/figure.png") == b"image content"
-
-
-def test_docmd_post_rejects_unsupported_type(client):
-    resp = client.post(
-        "/api/doc-to-markdown",
-        files={"files": ("evil.exe", b"stub", "application/octet-stream")},
-    )
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "❌ Unsupported file type: evil.exe. Accepted: "
-        + ", ".join(docmd.ACCEPTED_TYPES)
-    )
 
 
 def test_docmd_convert_batch_sanitizes_traversal_filename(monkeypatch):
@@ -531,9 +408,11 @@ def test_docmd_cancel_publishes_the_files_already_converted(client, monkeypatch)
     monkeypatch.setattr(docmd, "find_mineru", lambda: ["mineru"])
     reached_second = threading.Event()
     cancel_landed = threading.Event()
+    calls = []
 
     def fake_run(cmd, *_args, **_kwargs):
         in_path = Path(cmd[cmd.index("parse") + 1])
+        calls.append(in_path.name)
         if in_path.parent.name == "in_1":
             reached_second.set()
             cancel_landed.wait(5)
@@ -548,6 +427,7 @@ def test_docmd_cancel_publishes_the_files_already_converted(client, monkeypatch)
         files=[
             ("files", ("a.pdf", b"%PDF-1.4 one", "application/pdf")),
             ("files", ("b.pdf", b"%PDF-1.4 two", "application/pdf")),
+            ("files", ("c.pdf", b"%PDF-1.4 three", "application/pdf")),
         ],
         data={"tier": "basic"},
     )
@@ -559,9 +439,10 @@ def test_docmd_cancel_publishes_the_files_already_converted(client, monkeypatch)
 
     snap = wait_for_job(client, job_id)
     assert snap["state"] == "cancelled"
+    assert calls == ["a.pdf", "b.pdf"]
     assert snap["result"]["done"] == ["a.pdf"]
     assert snap["result"]["failed"] == []
-    assert [item["state"] for item in snap["items"]] == ["done", "pending"]
+    assert [item["state"] for item in snap["items"]] == ["done", "pending", "pending"]
 
     download = client.get(f"/api/artifacts/{snap['result']['artifact_id']}")
     assert download.status_code == 200

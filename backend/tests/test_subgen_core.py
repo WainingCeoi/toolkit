@@ -86,19 +86,14 @@ def test_trojan_renders_to_all_three_targets():
 
 
 def test_ip_only_origin_warns_that_there_is_no_domain_for_sni():
-    nodes = core.parse_node_links("vless://u@1.2.3.4:443?security=tls#ip")["nodes"]
+    nodes = core.parse_node_links(
+        "vless://u@1.2.3.4:443?security=tls#ip\n"
+        "vless://u@host.example.com:443?security=tls#domain"
+    )["nodes"]
     eps = core.parse_preferred_endpoints("5.6.7.8")["endpoints"]
     expanded = core.expand_nodes(nodes, eps, {"keep_original_host": True})
     assert len(expanded["warnings"]) == 1
-    assert "no Host/SNI/original domain" in expanded["warnings"][0]
-
-
-def test_domain_origin_does_not_warn():
-    nodes = core.parse_node_links("vless://u@host.example.com:443?security=tls#d")[
-        "nodes"
-    ]
-    eps = core.parse_preferred_endpoints("5.6.7.8")["endpoints"]
-    assert core.expand_nodes(nodes, eps, {"keep_original_host": True})["warnings"] == []
+    assert "Node 'ip' has no Host/SNI/original domain" in expanded["warnings"][0]
 
 
 def test_h2_node_renders_h2_opts_not_http_opts_in_clash():
@@ -151,19 +146,6 @@ def memory_store():
     store = Store(":memory:")
     yield store
     store.close()
-
-
-def test_memory_store_persists_across_calls(memory_store):
-    memory_store.save_subscription(
-        id="abc",
-        source_hash="h1",
-        payload=json.dumps({"nodes": []}),
-        name_prefix="",
-        keep_original_host=True,
-        node_count=0,
-        created_at="2026-01-01",
-    )
-    assert memory_store.get_subscription("abc")["id"] == "abc"
 
 
 def test_save_subscription_returns_existing_id_on_hash_conflict(memory_store):

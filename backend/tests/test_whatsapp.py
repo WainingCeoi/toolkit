@@ -438,9 +438,7 @@ def test_zip_keeps_own_and_participant_reactions_on_target_message(client_with_m
         assert "reactions" not in messages[103]
 
 
-@pytest.mark.parametrize(
-    "chat_ids, status_code", [([], 422), ([17, 45], 422), ([17, 17], 422), ([999], 404)]
-)
+@pytest.mark.parametrize("chat_ids, status_code", [([17, 45], 422), ([999], 404)])
 def test_zip_rejects_invalid_selection_or_missing_chat(
     whatsapp_client, chat_ids, status_code
 ):

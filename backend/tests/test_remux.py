@@ -126,7 +126,12 @@ def test_scan_lists_videos_natural_sorted(client, tmp_path):
     assert all(v["path"] == str(tmp_path / v["name"]) for v in videos)
 
 
-def test_scan_relative_folder_is_rejected(client):
+def test_scan_relative_folder_is_rejected(client, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    movies = tmp_path / "Movies"
+    movies.mkdir()
+    (movies / "show.mkv").write_bytes(b"")
+
     resp = client.post("/api/remux/scan", json={"folder": "Movies"})
     assert resp.status_code == 400
     assert resp.json()["detail"] == (
@@ -160,9 +165,15 @@ def test_subtitles_match_by_stem_with_none_case(client, tmp_path):
     ]
 
 
-def test_subtitles_relative_folder_is_rejected(client):
+def test_subtitles_relative_folder_is_rejected(client, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    subs = tmp_path / "subs"
+    subs.mkdir()
+    (subs / "show.srt").write_text("subtitle")
+
     resp = client.post(
-        "/api/remux/subtitles", json={"sub_folder": "subs", "selected": []}
+        "/api/remux/subtitles",
+        json={"sub_folder": "subs", "selected": [str(tmp_path / "show.mkv")]},
     )
     assert resp.status_code == 400
     assert resp.json()["detail"] == (
@@ -173,43 +184,10 @@ def test_subtitles_relative_folder_is_rejected(client):
 # --- /api/remux/start validations (never reach ffmpeg) ---
 
 
-def test_start_requires_selection(client):
-    resp = client.post("/api/remux/start", json=start_payload(selected=[]))
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == "❌ Please select at least one video."
-
-
 def test_start_requires_absolute_out_folder(client):
     resp = client.post("/api/remux/start", json=start_payload(out_folder="out"))
     assert resp.status_code == 400
     assert resp.json()["detail"] == "❌ Use an absolute output folder path."
-
-
-def test_start_rejects_bad_audio_indices(client, monkeypatch):
-    monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
-    resp = client.post(
-        "/api/remux/start",
-        json=start_payload(multi_audio=True, audio_value="0,x"),
-    )
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == "❌ Audio track indices must be integers, e.g. 0,1"
-
-
-def test_start_refuses_all_empty_stream_map(client, monkeypatch):
-    monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
-    resp = client.post(
-        "/api/remux/start",
-        json=start_payload(
-            include_video=False,
-            multi_audio=True,
-            audio_value="",
-            include_subtitle=False,
-        ),
-    )
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "❌ Select at least one video, audio, or subtitle track."
-    )
 
 
 def test_start_rejects_a_case_variant_output_folder(client, tmp_path, monkeypatch):

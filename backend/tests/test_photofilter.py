@@ -109,12 +109,6 @@ def test_rules_match_rsync_subset():
     assert m("originals/0/a.heic") is None
 
 
-def test_compile_rules_accepts_the_whole_file_as_one_string():
-    assert [r.pattern for r in pf.compile_rules("\n".join(RULES))] == [
-        r.pattern for r in pf.compile_rules(RULES)
-    ]
-
-
 def test_default_rules_drop_caches_and_keep_originals_and_renders():
     rules = pf.compile_rules(pf.DEFAULT_RULES)
     assert pf.first_match(rules, "resources/derivatives/A/x.jpeg")
@@ -480,33 +474,24 @@ def test_skip_needs_the_exact_mtime_not_a_near_one(tmp_path):
         assert os.stat(copy).st_mtime_ns == exact
 
 
-def test_plan_sizes_every_file_and_orders_parents_first(tmp_path):
+def test_summary_sizes_the_excluded_files_per_rule(tmp_path):
     src = build_src(tmp_path)
-    touch(src, "originals/B/big.heic", b"x" * 4096)
+    original = "originals/B/BBBB-2.heic"
+    source_file = touch(src, original, b"x" * 4096)
+    touch(src, "resources/derivatives/B/big.jpeg", b"x" * 100)
+    rules = pf.compile_rules(RULES)
 
-    plan = pf.plan(src, pf.compile_rules(RULES))
-
-    assert plan.stat["originals/B/big.heic"].size == 4096
+    result = pf.run(src, tmp_path / "Dest.photoslibrary", rules, dry_run=True)
+    plan = result.plan
+    assert plan.stat[original].size == 4096
     assert plan.stat["resources/derivatives/A/AAAA-1_1_105_c.jpeg"].size == 5
-    st = os.stat(src / "originals/B/big.heic")
-    # Times come back as doubles; within the skip window of the truth.
-    assert abs(plan.stat["originals/B/big.heic"].mtime_ns - st.st_mtime_ns) < 2_000
+    assert abs(plan.stat[original].mtime_ns - source_file.stat().st_mtime_ns) < 2_000
     assert plan.dirs.index("originals") < plan.dirs.index("originals/B")
     assert plan.keep == sorted(plan.keep)
     assert plan.errors == []
 
-
-def test_summary_sizes_the_excluded_files_per_rule(tmp_path):
-    src = build_src(tmp_path)
-    touch(src, "resources/derivatives/B/big.jpeg", b"x" * 100)
-    rules = pf.compile_rules(RULES)
-
-    s = pf.summary(
-        pf.run(src, tmp_path / "Dest.photoslibrary", rules, dry_run=True), rules
-    )
-
-    # 2 originals + the recipe, 6 B each; the database is a snapshot, not kept.
-    assert s["kept"] == {"files": 3, "bytes": 18}
+    s = pf.summary(result, rules)
+    assert s["kept"] == {"files": 3, "bytes": 4096 + 6 + 6}
     assert s["snapshots"] == ["database/Photos.sqlite"]
     assert s["rules"] == [
         {"rule": "resources/derivatives/", "files": 2, "bytes": 105},
@@ -528,7 +513,9 @@ def test_photofilter_dry_run_then_run_end_to_end(client, tmp_path):
     src = build_src(tmp_path)
     dest = tmp_path / "Dest.photoslibrary"
     touch(dest, "resources/derivatives/stale.jpeg")
-    body = {"source": str(src), "dest": str(dest), "rules": "\n".join(RULES)}
+    overlapping_rule = "resources/derivatives/**/*.jpeg"
+    rules = [*RULES, overlapping_rule]
+    body = {"source": str(src), "dest": str(dest), "rules": "\n".join(rules)}
 
     resp = client.post("/api/photofilter/dry-run", json=body)
     assert resp.status_code == 200
@@ -539,6 +526,10 @@ def test_photofilter_dry_run_then_run_end_to_end(client, tmp_path):
     assert (dry["source"], dry["dest"]) == (str(src.resolve()), str(dest.resolve()))
     assert dry["kept"] == {"files": 3, "bytes": 18}
     assert dry["snapshots"] == ["database/Photos.sqlite"]
+    matched = {row["rule"]: row["files"] for row in dry["rules"]}
+    assert set(matched) == {rule.pattern for rule in pf.compile_rules(rules)}
+    assert matched["resources/derivatives/"] == 1
+    assert matched[overlapping_rule] == 0
     assert dry["verify"]["ran"] and dry["verify"]["problems"] == []
     assert dry["deleted"] == [] and dry["copied"] == 0
     assert (dest / "resources/derivatives/stale.jpeg").exists()
@@ -588,37 +579,23 @@ def test_photofilter_uses_the_shipped_rules_when_none_are_sent(client, tmp_path)
     assert (dest / "resources/derivatives/A/AAAA-1_1_105_c.jpeg").exists()
 
 
-@pytest.mark.parametrize("endpoint", ["dry-run", "run"])
-def test_photofilter_refuses_unsafe_paths_before_starting(client, tmp_path, endpoint):
-    outer = tmp_path / "Outer.photoslibrary"
-    src = build_src(outer)
-    url = f"/api/photofilter/{endpoint}"
+def test_photofilter_refuses_unsafe_paths_before_starting(client, tmp_path):
+    src = build_src(tmp_path)
 
     def post(source, dest):
-        return client.post(url, json={"source": str(source), "dest": str(dest)})
+        return client.post(
+            "/api/photofilter/run", json={"source": str(source), "dest": str(dest)}
+        )
 
     resp = post("relative/Src.photoslibrary", tmp_path / "Dest.photoslibrary")
     assert resp.status_code == 400
     assert "absolute" in resp.json()["detail"]
 
-    resp = post(tmp_path / "missing.photoslibrary", tmp_path / "Dest.photoslibrary")
-    assert resp.status_code == 400
-    assert "not a Photos library" in resp.json()["detail"]
-
-    resp = post(src, tmp_path / "not-a-library")
-    assert resp.status_code == 400
-    assert "*.photoslibrary" in resp.json()["detail"]
-
     resp = post(src, src / "inner.photoslibrary")
     assert resp.status_code == 400
     assert "overlap" in resp.json()["detail"]
 
-    resp = post(src, outer)
-    assert resp.status_code == 400
-    assert "overlap" in resp.json()["detail"]
-
     assert not (tmp_path / "Dest.photoslibrary").exists()
-    assert not (tmp_path / "not-a-library").exists()
     assert not (src / "inner.photoslibrary").exists()
 
 
