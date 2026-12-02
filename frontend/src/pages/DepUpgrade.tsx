@@ -216,7 +216,7 @@ function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanRe
 export default function DepUpgrade() {
   const [commitAfter, setCommitAfter] = useState(true)
   const [commitMessage, setCommitMessage] = useState(DEFAULT_COMMIT_MESSAGE)
-  const [scannedThisMount, setScannedThisMount] = useState<string | null>(null)
+  const [submittedFolders, setSubmittedFolders] = useState<Record<string, string>>({})
   const [applying, setApplying] = useState(false)
   const [appliedScan, setAppliedScan] = useState<{ result: DepApplyResult; scan: DepScanResult } | null>(null)
   const [applyError, setApplyError] = useState<string | null>(null)
@@ -229,11 +229,12 @@ export default function DepUpgrade() {
   // null until the user edits it: an untouched field follows a scan restored after mount.
   const [typedFolder, setTypedFolder] = useState<string | null>(null)
   const folder = typedFolder ?? result?.root ?? ''
-  const scannedFolder = scannedThisMount ?? result?.root ?? null
 
   const targets = result?.targets ?? []
   const totalBumps = result?.total_bumps ?? 0
-  const stale = result != null && scannedFolder !== folder
+  // A job started with "~/..." belongs to that input as well as its expanded root.
+  const stale = completedScan !== null && folder !== completedScan.result.root
+    && folder !== submittedFolders[completedScan.id]
   const canApply = totalBumps > 0 && !stale && !running && appliedScan == null
 
   async function runScan() {
@@ -243,16 +244,16 @@ export default function DepUpgrade() {
     const id = await start(() => api.depsScan(folder))
     if (id) {
       setAppliedScan(null)
-      setScannedThisMount(folder)
+      setSubmittedFolders((previous) => ({ ...previous, [id]: folder }))
     }
   }
 
   async function runApply() {
-    if (completedScan === null || scannedFolder === null || !canApply) return
+    if (completedScan === null || !canApply) return
     setApplying(true)
     setApplyError(null)
     try {
-      const response = await api.depsApply(scannedFolder, commitAfter, commitMessage, completedScan.id)
+      const response = await api.depsApply(folder, commitAfter, commitMessage, completedScan.id)
       setAppliedScan({ result: response, scan: completedScan.result })
     } catch (err) {
       setApplyError((err as Error).message)
@@ -340,6 +341,8 @@ export default function DepUpgrade() {
 
           {appliedScan ? (
             <ApplyReport {...appliedScan} />
+          ) : stale ? (
+            <div className="note warn">Folder changed since this scan — re-scan before applying.</div>
           ) : (
             <JobPanel snapshot={snapshot}>
               {result && <div className="metrics">
@@ -356,23 +359,17 @@ export default function DepUpgrade() {
                 <ProjectResult key={`${completedScan.id}:${project.root}`} project={project} />
               ))}
 
-              {result &&
-                totalBumps > 0 &&
-                (stale ? (
-                  <div className="note warn" style={{ marginTop: 12 }}>
-                    Folder changed since this scan — re-scan before applying.
-                  </div>
-                ) : (
-                  <Button
-                    variant="primary"
-                    onClick={runApply}
-                    loading={applying}
-                    disabled={!canApply}
-                    style={{ marginTop: 14 }}
-                  >
-                    <Icon name="check" size={17} /> Apply {totalBumps} upgrade(s){commitAfter ? ' & commit' : ''}
-                  </Button>
-                ))}
+              {result && totalBumps > 0 && (
+                <Button
+                  variant="primary"
+                  onClick={runApply}
+                  loading={applying}
+                  disabled={!canApply}
+                  style={{ marginTop: 14 }}
+                >
+                  <Icon name="check" size={17} /> Apply {totalBumps} upgrade(s){commitAfter ? ' & commit' : ''}
+                </Button>
+              )}
             </JobPanel>
           )}
           {applyError && <div className="note error">{applyError}</div>}

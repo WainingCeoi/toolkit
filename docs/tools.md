@@ -52,6 +52,8 @@ up-to-date project to see the checked files grouped by directory. **Apply**
 uses the proposed updates from the whole scan. For npm, pnpm, and interpreter
 pins, it writes the reviewed versions. If a reviewed entry has changed, Apply
 reports that file as stale and asks you to scan again.
+If the result belongs to another folder, the page prompts you to scan the
+selected folder before applying.
 
 When the selected folder contains multiple projects, scanning and applying
 process up to four independent projects at a time. A `backend/` and `frontend/`
