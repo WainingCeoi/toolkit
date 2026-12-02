@@ -1434,6 +1434,43 @@ def test_apply_rolls_a_shared_workspace_lock_back_to_its_first_snapshot(
 
 
 @requires_git
+def test_rejected_npm_workspace_commit_restores_its_original_lock(
+    client, tmp_path, monkeypatch
+):
+    _init_repo(tmp_path / "a")
+    repo = _npm_project(
+        tmp_path / "b",
+        '{"workspaces":["packages/*"],"dependencies":{"react":"^1.0.0"}}',
+    )
+    _npm_project(repo / "packages" / "app")
+    lock = repo / "package-lock.json"
+    original = b'{"lockfileVersion":3}\r\n'
+    lock.write_bytes(original)
+    _init_repo(repo)
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    _fake_syncs(monkeypatch)
+    _fake_locks(monkeypatch)
+
+    def relock(folder):
+        lock.write_text(f'{{"writer":"{Path(folder).name}"}}', encoding="utf-8")
+        return True, "ok"
+
+    monkeypatch.setattr(depsync, "npm_lock_refresh", relock)
+    folder = {"folder": str(tmp_path)}
+    job_id = client.post("/api/deps/scan", json=folder).json()["job_id"]
+    assert _wait(client, job_id)["state"] == "done"
+    result = client.post(
+        "/api/deps/apply", json={**folder, "scan_job_id": job_id, "commit": True}
+    ).json()
+    assert len(result["commits"]) == 1
+    npm = [t for t in result["results"] if t["kind"] == "npm"]
+    assert len(npm) == 2 and all("rolled back" in t["error"] for t in npm)
+    assert lock.read_bytes() == original
+
+
+@requires_git
 def test_apply_keeps_successful_repos_when_a_later_commit_fails(
     client, tmp_path, monkeypatch
 ):

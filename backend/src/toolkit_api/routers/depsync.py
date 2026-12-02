@@ -543,9 +543,9 @@ def _apply_manifests(
 
     projects = _project_roots(Path(canonical_root), manifests)
     batches = _project_batches(manifests, projects, locks, applying=True)
-    results = _run_projects(batches, apply_project)
+    write_order = _run_projects(batches, apply_project)
 
-    # Preserve Git commit and rollback order regardless of when each batch finished.
+    # Keep commit order deterministic across batches.
     uv_order = {workspace: rank for rank, workspace in enumerate(reviewed_uv)}
     ordered = sorted(manifests, key=lambda target: turn(target, uv_order))
     positions = {}
@@ -555,7 +555,7 @@ def _apply_manifests(
             workspace = manifest.workspace or manifest.path.parent
             position = first_uv_position.setdefault(workspace, position)
         positions[manifest.rel] = position
-    results.sort(key=lambda result: positions[result["rel"]])
+    results = sorted(write_order, key=lambda result: positions[result["rel"]])
     commits: list[dict] = []
 
     if req.commit and not (job is not None and job.cancelled):
@@ -585,7 +585,7 @@ def _apply_manifests(
         if commit_error:
             pending = [
                 result
-                for result in results
+                for result in write_order
                 if result["changed"]
                 and not all(path in committed_paths for path in result["changed"])
             ]
