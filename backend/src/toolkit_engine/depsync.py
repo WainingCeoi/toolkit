@@ -607,7 +607,7 @@ _PNPM_VERSION = re.compile(_JS_VERSION)
 
 
 def run_npm_upgrade(folder, on_message=None, is_cancelled=None) -> tuple[bool, str]:
-    """Resolve package-lock.json only: npm outdated reads the registry, not the tree."""
+    """Refresh package-lock.json without installing node_modules."""
     npm = shutil.which("npm")
     if npm is None:
         return False, "❌ npm is not installed or not on PATH."
@@ -646,46 +646,50 @@ def npm_outdated(folder: str) -> tuple[dict, str | None]:
     return parsed, None
 
 
-def npm_installed(folder: str) -> dict[str, str]:
-    """Direct-dependency name → installed version, read from package-lock.json."""
-    lock = _lock_path(folder, "package-lock.json")
-    if not lock.is_file():
-        return {}
-    try:
-        data = json.loads(lock.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
-        return {}
-    out: dict[str, str] = {}
-    # lockfile v2/v3: `packages` keyed by "node_modules/<name>".
-    for key, info in data.get("packages", {}).items():
-        if not key.startswith("node_modules/"):
-            continue
-        name = key[len("node_modules/") :]
-        if "/node_modules/" in name:  # nested (transitive) copy — skip
-            continue
-        version = info.get("version") if isinstance(info, dict) else None
-        if version:
-            out[name] = version
-    # lockfile v1 fallback: top-level `dependencies`.
-    for name, info in data.get("dependencies", {}).items():
-        version = info.get("version") if isinstance(info, dict) else None
-        if version and name not in out:
-            out[name] = version
-    return out
+def _npm_registry_version(folder: str, name: str) -> str:
+    """Ask the project's configured registry for the package's latest dist-tag."""
+    proc = subprocess.run(
+        ["npm", "view", "--json", "--", f"{name}@latest", "version"],
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=_LOCK_TIMEOUT,
+    )
+    if proc.returncode:
+        raise ValueError(_tail(proc.stderr or proc.stdout) or f"exit {proc.returncode}")
+    version = json.loads(proc.stdout)
+    if not isinstance(version, str) or not re.fullmatch(_JS_VERSION, version):
+        raise ValueError("expected a version from the registry")
+    return version
 
 
 def npm_latest(folder: str) -> tuple[dict[str, str], str | None]:
-    """name → latest version: ``npm outdated`` merged over the installed versions."""
+    """Resolve upgradeable declarations even when npm outdated omits a package."""
     outdated, err = npm_outdated(folder)
     if err:
         return {}, err
-    latest = npm_installed(folder)
+    latest = {}
     for name, info in outdated.items():
         if isinstance(info, list):  # npm workspaces can nest a list
             info = info[0] if info else {}
         value = info.get("latest") if isinstance(info, dict) else None
-        if value:
-            latest[name] = value  # outdated's latest wins over the in-range one
+        if isinstance(value, str) and re.fullmatch(_JS_VERSION, value):
+            latest[name] = value
+    manifest = _read_package_json(Path(folder) / "package.json")
+    for table in _NPM_TABLES:
+        deps = manifest.get(table)
+        if not isinstance(deps, dict):
+            continue
+        for name, declared in deps.items():
+            if name in latest or not isinstance(declared, str):
+                continue
+            if not _NPM_RANGE.fullmatch(declared.strip()):
+                continue
+            try:
+                latest[name] = _npm_registry_version(folder, name)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                return {}, f"❌ npm view failed for {name}: {exc}"
     return latest, None
 
 

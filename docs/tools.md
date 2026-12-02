@@ -81,6 +81,9 @@ are upgraded. Anything else is left unchanged and is not listed, including
 `peerDependencies`, partial versions such as `^1.2` or `1.x`, pnpm `catalog:`
 entries (and the catalog versions in `pnpm-workspace.yaml`), `workspace:`
 links, aliases, dist-tags, URLs, and compound ranges.
+For npm projects, missing `npm outdated` entries are checked against the
+project's configured registry, even without `node_modules`. A failed lookup is
+reported on that project's manifest.
 
 Dependency Upgrader checks exact interpreter pins in `.python-version`,
 `.node-version`, and `.nvmrc`. It proposes the newest available stable patch

@@ -391,6 +391,40 @@ def test_npm_outdated_keeps_a_package_actually_named_error(tmp_path, monkeypatch
     assert err is None and outdated["error"]["latest"] == "1.2.0"
 
 
+def test_npm_scan_checks_omitted_workspace_dependencies(tmp_path, monkeypatch):
+    _npm_project(tmp_path, '{"workspaces":["packages/*"]}')
+    member = _npm_project(
+        tmp_path / "packages" / "app",
+        '{"devDependencies":{"@scope/dev":"^1.0.0"},"dependencies":{"local":"file:.."}}',
+    )
+    manifest = depsync.Manifest(
+        member / "package.json", "npm", "packages/app/package.json"
+    )
+    monkeypatch.setattr(depsync, "run_npm_upgrade", lambda *_: (True, "ok"))
+    monkeypatch.setattr(depsync.shutil, "which", lambda _: "npm")
+    version = '"2.0.0"'
+    run = subprocess.run
+
+    def npm(cmd, **kwargs):
+        if cmd[0] != "npm":
+            return run(cmd, **kwargs)
+        if cmd[1] == "outdated":
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+        assert Path(kwargs["cwd"]) == member
+        assert cmd[1] == "view" and "@scope/dev@latest" in cmd
+        return subprocess.CompletedProcess(cmd, 0, version, "")
+
+    monkeypatch.setattr(depsync.subprocess, "run", npm)
+    scan = depsync.scan_manifest(manifest)
+    assert scan["error"] is None
+    assert [(b["table"], b["name"], b["new"]) for b in scan["bumps"]] == [
+        ("devDependencies", "@scope/dev", "^2.0.0")
+    ]
+    version = "invalid registry output"
+    scan = depsync.scan_manifest(manifest)
+    assert scan["bumps"] == [] and "@scope/dev" in scan["error"]
+
+
 # --- npm: bump rules ---
 
 
