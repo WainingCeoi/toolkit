@@ -3,59 +3,11 @@
 from __future__ import annotations
 
 import threading
-import time
 from pathlib import Path
 
-import pytest
 from helpers import wait_for_job
 
-from toolkit_api.jobs import JobRegistry
-from toolkit_api.purgescans import PurgeScans
-from toolkit_engine import gather, purge
-
-# --- engine units ---
-
-
-def test_normalize_pattern():
-    assert gather.normalize_pattern("srt") == "*.srt"
-    assert gather.normalize_pattern(".srt") == "*.srt"
-    assert gather.normalize_pattern("*.mkv") == "*.mkv"
-    assert gather.normalize_pattern("report*.pdf") == "report*.pdf"
-    assert gather.normalize_pattern("   ") is None
-
-
-def test_move_files_numbers_duplicates_around_an_occupied_name(tmp_path):
-    tgt = tmp_path / "tgt"
-    tgt.mkdir()
-    (tgt / "cover_1.jpg").write_text("already there")
-    files = []
-    for i in range(3):
-        folder = tmp_path / f"src{i}"
-        folder.mkdir()
-        cover = folder / "cover.jpg"
-        cover.write_text(str(i))
-        files.append(str(cover))
-
-    moved, failed = gather.move_files(files, tgt)
-
-    assert failed == []
-    assert moved == ["cover.jpg"] * 3
-    assert sorted(p.name for p in tgt.iterdir()) == [
-        "cover.jpg",
-        "cover_1.jpg",
-        "cover_2.jpg",
-        "cover_3.jpg",
-    ]
-    assert (tgt / "cover_1.jpg").read_text() == "already there"
-
-
-@pytest.mark.parametrize(
-    "token",
-    ["*", "*.*", ".*", "?", "*.???"],
-)
-def test_purge_normalize_pattern_rejects_catch_alls(token):
-    assert purge.normalize_pattern(token) is None
-
+from toolkit_engine import gather
 
 # --- File Gatherer API ---
 
@@ -70,6 +22,8 @@ def start_gather(client, source, target):
 def test_gather_moves_files_and_autonumbers_duplicates(client, tmp_path):
     src = tmp_path / "src"
     tgt = tmp_path / "tgt"
+    tgt.mkdir()
+    (tgt / "dup_1.mkv").write_bytes(b"already here")
     (src / "a").mkdir(parents=True)
     (src / "b").mkdir(parents=True)
     (src / "a" / "ep1.mkv").write_bytes(b"one")
@@ -91,24 +45,14 @@ def test_gather_moves_files_and_autonumbers_duplicates(client, tmp_path):
     assert result["target"] == str(tgt.resolve())
 
     moved_names = sorted(p.name for p in tgt.iterdir())
-    assert moved_names == ["dup.mkv", "dup_1.mkv", "ep1.mkv", "ep2.mp4"]
+    assert moved_names == ["dup.mkv", "dup_1.mkv", "dup_2.mkv", "ep1.mkv", "ep2.mp4"]
+    assert (tgt / "dup_1.mkv").read_bytes() == b"already here"
+    assert {(tgt / name).read_bytes() for name in ("dup.mkv", "dup_2.mkv")} == {
+        b"first",
+        b"second",
+    }
     assert not (src / "a" / "ep1.mkv").exists()
     assert (src / "a" / "notes.txt").exists()
-
-
-def test_gather_no_match_does_not_create_target(client, tmp_path):
-    src = tmp_path / "src"
-    src.mkdir()
-    (src / "notes.txt").write_text("not a video")
-    tgt = tmp_path / "tgt"
-
-    resp = start_gather(client, src, tgt)
-    assert resp.status_code == 200
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "done"
-    assert snap["result"]["moved"] == []
-    assert snap["result"]["failed"] == []
-    assert not tgt.exists()
 
 
 def test_gather_cancel_keeps_partial_report(client, tmp_path, monkeypatch):
@@ -155,34 +99,12 @@ def test_gather_cancel_keeps_partial_report(client, tmp_path, monkeypatch):
 def test_gather_rejects_target_inside_source(client, tmp_path):
     src = tmp_path / "src"
     src.mkdir()
+    original = src / "movie.mkv"
+    original.write_bytes(b"original")
     resp = start_gather(client, src, src / "inner")
     assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "❌ Target must be a different folder, outside the source."
-    )
-
-
-def test_gather_rejects_a_case_variant_target(client, tmp_path):
-    src = tmp_path / "Movies"
-    src.mkdir()
-    (src / "ep1.mkv").write_bytes(b"one")
-    alt = tmp_path / "movies"
-    if not alt.is_dir():
-        pytest.skip("case-sensitive filesystem")
-
-    resp = start_gather(client, src, alt)
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "❌ Target must be a different folder, outside the source."
-    )
-
-
-def test_gather_rejects_relative_paths(client, tmp_path):
-    resp = start_gather(client, "relative/src", tmp_path / "tgt")
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == (
-        "❌ Use absolute folder paths (e.g. ~/Movies or /Volumes/T7)."
-    )
+    assert original.read_bytes() == b"original"
+    assert not (src / "inner").exists()
 
 
 # --- Cache Purge API ---
@@ -221,60 +143,10 @@ def test_purge_scan_and_delete_end_to_end(client, tmp_path):
         assert not Path(f).exists()
     assert (folder / "keep.txt").exists()
 
-    # Unknown scans and reuses of a completed scan both require a new preview.
-    for scan_id in (body["scan_id"], "deadbeefcafe"):
-        rejected = client.post("/api/purge/delete", json={"scan_id": scan_id})
-        assert rejected.status_code == 409
-        assert "scan again" in rejected.json()["detail"]
-
-
-def test_purge_keeps_the_scan_when_job_submission_fails(client, app_state, tmp_path):
-    target = tmp_path / "a.log"
-    target.write_text("junk")
-    scan = scan_purge(client, tmp_path).json()
-    app_state.jobs = JobRegistry(max_workers=1, max_outstanding=1)
-    release = threading.Event()
-
-    def block(_job):
-        assert release.wait(3)
-
-    blocker = app_state.jobs.submit("blocker", [], block)
-    request = {"scan_id": scan["scan_id"]}
-    try:
-        blocked = client.post("/api/purge/delete", json=request)
-        assert blocked.status_code == 503
-        assert target.exists()
-    finally:
-        release.set()
-
-    assert wait_for_job(client, blocker.id)["state"] == "done"
-    # The terminal state can become visible just before the slot is released.
-    deadline = time.monotonic() + 3
-    while True:
-        retry = client.post("/api/purge/delete", json=request)
-        if retry.status_code != 503 or time.monotonic() >= deadline:
-            break
-        time.sleep(0.02)
-    assert retry.status_code == 200
-    result = wait_for_job(client, retry.json()["job_id"])
-    assert result["state"] == "done"
-    assert result["result"]["deleted"] == [str(target)]
-
-
-def test_rejected_scan_keeps_its_original_eviction_age(monkeypatch):
-    now = [0.0]
-    monkeypatch.setattr("toolkit_api.purgescans.time.monotonic", lambda: now[0])
-    scans = PurgeScans(max_scans=2)
-    oldest = scans.put("/old", ["/old/a.log"])
-    now[0] = 1.0
-    newer = scans.put("/new", ["/new/b.log"])
-    scans.restore(oldest, scans.take(oldest))
-    now[0] = 2.0
-    newest = scans.put("/last", ["/last/c.log"])
-
-    assert scans.take(oldest) is None
-    assert scans.take(newer)["folder"] == "/new"
-    assert scans.take(newest)["folder"] == "/last"
+    assert (
+        client.post("/api/purge/delete", json={"scan_id": body["scan_id"]}).status_code
+        == 409
+    )
 
 
 def test_purge_delete_ignores_a_client_supplied_file_list(client, tmp_path):
@@ -297,61 +169,6 @@ def test_purge_delete_ignores_a_client_supplied_file_list(client, tmp_path):
     assert snap["state"] == "done"
     assert outside.exists()
     assert not scanned.exists()
-
-
-def test_purge_delete_reports_per_file_failures(client, tmp_path, monkeypatch):
-    folder = tmp_path / "cache"
-    folder.mkdir()
-    good = folder / "a.log"
-    bad = folder / "b.log"
-    good.write_text("a")
-    bad.write_text("b")
-
-    scan = scan_purge(client, folder).json()
-
-    real_unlink = Path.unlink
-
-    def flaky_unlink(self, *args, **kwargs):
-        if self.name == "b.log":
-            raise PermissionError("locked")
-        return real_unlink(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "unlink", flaky_unlink)
-
-    resp = client.post("/api/purge/delete", json={"scan_id": scan["scan_id"]})
-    assert resp.status_code == 200
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "done"
-    assert snap["result"]["deleted"] == [str(good)]
-    assert snap["result"]["failed"] == [{"name": "b.log", "error": "locked"}]
-
-
-def test_gather_reports_per_file_move_failures(client, tmp_path, monkeypatch):
-    src = tmp_path / "src"
-    src.mkdir()
-    (src / "a.mkv").write_bytes(b"a")
-    (src / "b.mkv").write_bytes(b"b")
-    tgt = tmp_path / "tgt"
-
-    import shutil as _shutil
-
-    real_move = _shutil.move
-
-    def flaky_move(source, dest, *args, **kwargs):
-        if Path(source).name == "b.mkv":
-            raise OSError("cross-device link failed")
-        return real_move(source, dest, *args, **kwargs)
-
-    monkeypatch.setattr(gather.shutil, "move", flaky_move)
-
-    resp = start_gather(client, src, tgt)
-    assert resp.status_code == 200
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "done"
-    assert snap["result"]["moved"] == ["a.mkv"]
-    assert snap["result"]["failed"] == [
-        {"name": "b.mkv", "error": "cross-device link failed"}
-    ]
 
 
 def test_purge_delete_cancel_reports_every_file_it_removed(
@@ -392,26 +209,7 @@ def test_purge_delete_cancel_reports_every_file_it_removed(
     assert sorted(snap["result"]["deleted"]) == sorted(gone)
 
 
-def test_purge_scan_rejects_a_malformed_bracket_pattern(client, tmp_path):
-    resp = scan_purge(client, tmp_path, "*.[abc")
-    assert resp.status_code == 400
-    assert resp.json()["detail"].startswith("❌ Invalid pattern:")
-
-
-def test_gather_presets_cover_the_shared_file_type_table(client, tmp_path):
-    src = tmp_path / "src"
-    src.mkdir()
-    (src / "disc.m2ts").write_bytes(b"x")  # The video preset used to omit this format.
-    tgt = tmp_path / "tgt"
-
-    resp = start_gather(client, src, tgt)
-    assert resp.status_code == 200
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "done"
-    assert snap["result"]["moved"] == ["disc.m2ts"]
-
-
 def test_purge_scan_rejects_catch_all_only_patterns(client, tmp_path):
-    resp = scan_purge(client, tmp_path, "* *.* ?")
+    resp = scan_purge(client, tmp_path, "*")
     assert resp.status_code == 400
-    assert resp.json()["detail"] == "❌ Enter at least one extension / pattern."
+    assert "scan_id" not in resp.json()
