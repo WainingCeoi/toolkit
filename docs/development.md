@@ -36,6 +36,7 @@ stores.
 Run `make dev` and stop it with **Ctrl-C** to prepare a fresh checkout for testing.
 For setup without launching services, run `(cd backend && uv sync --locked --dev)`
 and `(cd frontend && pnpm install --frozen-lockfile)` from the project root.
+The frontend install provides the pinned Node.js runtime for `pnpm run` scripts.
 `make test` prints its temporary run directory, which contains `backend.log` and
 `frontend.log` for the selected suites, including the frontend build results.
 Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` for one suite and its checks.
@@ -60,3 +61,8 @@ pushes to `main`, and manual runs from the repository's Actions tab.
 When upgrading `backend/.python-version`, update the uv version pinned in
 `.github/workflows/ci.yml` in the same change. Choose a uv release whose download
 catalog includes the new Python version for the macOS runner.
+
+When upgrading [frontend/.node-version](../frontend/.node-version), set
+`devEngines.runtime.version` in `frontend/package.json` to the same version and
+run `pnpm install` from `frontend/` to update the lockfile. The frontend dependency
+check in `make test` verifies that the two pins and the installed runtime agree.

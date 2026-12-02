@@ -14,6 +14,7 @@ help:
 	  'Toolkit' \
 	  '  make help  Show commands and options (the default).' \
 	  '  make dev   Prepare dependencies and start the API and frontend with hot reload.' \
+	  '             uv provides Python and pnpm provides the pinned Node.js runtime.' \
 	  '             PORT=8000 and FRONTEND_PORT=5173 select the ports.' \
 	  '             EXTRAS= omits MinerU.' \
 	  '  make init  Destructive local reset of Git-ignored configuration, data and files.' \
