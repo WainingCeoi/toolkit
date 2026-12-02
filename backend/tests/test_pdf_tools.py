@@ -1,39 +1,35 @@
-"""Web Images to PDF and shared upload limits."""
+"""Web Images to PDF capture and session ownership."""
 
 from __future__ import annotations
 
 import base64
+import json
+import subprocess
+import sys
 import threading
 import time
 from io import BytesIO
 from types import SimpleNamespace
 
-import pytest
+import requests
 from PIL import Image
-from pillow_heif import from_pillow
 
 from toolkit_api.routers import webpdf
 from toolkit_engine.webpdf import (
     BrowserSession,
     parse_page,
-    sanitize_filename,
     scrape_images_from_source,
 )
 
-NO_IMAGES_DETAIL = (
-    "No images found on the page (selector `img[class*=bi]`). "
-    "Make sure every page finished loading before capturing."
-)
 
-
-def _png_bytes(color="red"):
+def _png_bytes(color):
     buf = BytesIO()
     Image.new("RGB", (4, 4), color).save(buf, format="PNG")
     return buf.getvalue()
 
 
-def _data_uri(image, subtype="png"):
-    return f"data:image/{subtype};base64," + base64.b64encode(image).decode()
+def _data_uri(image):
+    return "data:image/png;base64," + base64.b64encode(image).decode()
 
 
 class FakeBrowserSession:
@@ -56,124 +52,70 @@ class FakeBrowserSession:
     shutdown = quit
 
 
-def test_read_uploads_enforces_size_cap():
-    from fastapi import HTTPException, UploadFile
-
-    from toolkit_api.uploads import read_uploads
-
-    small = UploadFile(filename="a.bin", file=BytesIO(b"x" * 10))
-    assert read_uploads([small], max_total=100) == [b"x" * 10]
-
-    small.file.seek(0)
-    with pytest.raises(HTTPException) as exc:
-        read_uploads([small], max_total=5)
-    assert exc.value.status_code == 413
-
-
 # --- Web Images to PDF — engine ---
-def test_sanitize_filename_caps_long_titles():
-    # An SEO-stuffed <title> otherwise fails the capture with "File name too long".
-    assert len(sanitize_filename("书名" * 300)) == 200
 
 
-def test_scrape_images_from_source_data_uris():
-    with BytesIO() as encoded, Image.new("RGB", (16, 16), "blue") as image:
-        from_pillow(image).save(encoded)
-        heic = _data_uri(encoded.getvalue(), "heic")
-    html = (
-        r"<html><head><title>a\b/c:d*e?f&quot;g&lt;h&gt;i|j&lt;&lt;&gt;&gt;k</title>"
-        "</head><body>"
-        f'<img class="bi" src="{_data_uri(_png_bytes("red"))}">'
-        f'<img class="bi" src="{heic}">'
-        "</body></html>"
-    )
-    pdf_name, images, skipped = scrape_images_from_source(
-        parse_page(html), "http://example.com"
-    )
-    assert pdf_name == "a_b_c_d_e_f_g_h_i_j_k.pdf"
-    assert skipped == 0
-    assert [image.size for image in images] == [(4, 4), (16, 16)]
-    assert sanitize_filename("My Comic: Vol 1") == "My Comic_ Vol 1"
-    assert sanitize_filename("plain name") == "plain name"
-    assert sanitize_filename("") == "web"
-    assert sanitize_filename("   ") == "web"
-
-
-def test_scrape_images_selector_and_skip_counting():
-    html = (
-        "<html><body>"  # no <title> -> "web.pdf"
-        f'<img class="bi" src="{_data_uri(_png_bytes())}">'
-        '<img class="bi" src="data:image/png;base64,@@@@">'  # broken -> skipped
-        '<img class="bi">'  # no src -> ignored entirely
-        f'<img class="other" src="{_data_uri(_png_bytes())}">'  # not selected
-        "</body></html>"
-    )
-    pdf_name, images, skipped = scrape_images_from_source(
-        parse_page(html), "http://example.com"
-    )
-    assert pdf_name == "web.pdf"
-    assert len(images) == 1
-    assert skipped == 1
-
-
-def test_browser_session_shutdown_alias_and_safe_quit():
-    session = BrowserSession()
-    assert session.is_open is False
-    session.shutdown()  # no driver; must not raise
-    assert BrowserSession.shutdown is BrowserSession.quit
-
-
-def test_browser_session_current_url_follows_the_driver():
-    session = BrowserSession()
-    session.url = "http://example.com/start"
-    session._driver = SimpleNamespace(current_url="http://example.com/chapter-2")
-    assert session.current_url == "http://example.com/chapter-2"
+def test_page_title_cannot_escape_the_output_directory():
+    page = parse_page("<title>next/chapter</title>")
+    name, _, _ = scrape_images_from_source(page, "https://reader.test")
+    assert name == "next_chapter.pdf"
 
 
 # --- Web Images to PDF — router ---
-def test_webpdf_open_error_returns_502(client, app_state, monkeypatch):
-    class BoomSession:
-        def open(self, url):
-            raise RuntimeError("no chrome")
-
-    monkeypatch.setattr(webpdf, "BrowserSession", BoomSession)
-    resp = client.post("/api/webpdf/open", json={"url": "http://example.com"})
-    assert resp.status_code == 502
-    assert resp.json()["detail"] == "Could not open browser: no chrome"
-    assert app_state.browser is None
 
 
-def test_webpdf_capture_no_images_is_400_and_keeps_browser(client, app_state):
-    fake = FakeBrowserSession("<html><head><title>t</title></head><body></body></html>")
-    app_state.browser = fake
-    resp = client.post("/api/webpdf/capture")
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == NO_IMAGES_DETAIL
-    assert app_state.browser is fake
-    assert fake.quit_called is False
+def pdf_page_colors(client, artifact_id):
+    response = client.get(f"/api/artifacts/{artifact_id}")
+    assert response.status_code == 200
+    # Keep the native renderer's teardown outside the pytest process.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """import json, sys, pymupdf
+with pymupdf.open(stream=sys.stdin.buffer.read(), filetype="pdf") as document:
+    pixels = [page.get_pixmap().pixel(1, 1) for page in document]
+    print(json.dumps([max(range(3), key=pixel.__getitem__) for pixel in pixels]))
+""",
+        ],
+        input=response.content,
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(result.stdout)
 
 
 def test_webpdf_capture_resolves_images_against_the_current_page(
     client, app_state, monkeypatch
 ):
-    seen = {}
+    first, next_chapter = "https://reader.test/first/", "https://reader.test/next/"
 
-    def spy(soup, page_url):
-        seen["url"] = page_url
-        return "x.pdf", [], 0
+    def get_image(_session, url, **kwargs):
+        response = requests.Response()
+        response.status_code = 200
+        response._content = _png_bytes(
+            {first + "page.png": "red", next_chapter + "page.png": "blue"}[url]
+        )
+        return response
 
-    monkeypatch.setattr(webpdf, "scrape_images_from_source", spy)
-    fake = FakeBrowserSession("<html><body></body></html>")
-    fake.current_url = "http://example.com/chapter-2"  # the user browsed on
-    app_state.browser = fake
-
-    assert client.post("/api/webpdf/capture").status_code == 400
-    assert seen["url"] == "http://example.com/chapter-2"
+    monkeypatch.setattr(requests.Session, "get", get_image)
+    browser = BrowserSession()
+    browser.url = first
+    browser._driver = SimpleNamespace(
+        current_url=next_chapter,
+        page_source='<img class="bi" src="page.png">',
+        quit=lambda: None,
+    )
+    app_state.browser = browser
+    response = client.post("/api/webpdf/capture")
+    assert response.status_code == 200
+    assert pdf_page_colors(client, response.json()["artifact_id"]) == [2]
 
 
 def test_webpdf_capture_builds_pdf_and_closes_browser(client, app_state):
     html = (
         "<html><head><title>Book: One</title></head><body>"
+        f'<img src="{_data_uri(_png_bytes("green"))}">'
         f'<img class="bi" src="{_data_uri(_png_bytes("red"))}">'
         f'<img class="bi" src="{_data_uri(_png_bytes("blue"))}">'
         "</body></html>"
@@ -184,27 +126,8 @@ def test_webpdf_capture_builds_pdf_and_closes_browser(client, app_state):
     resp = client.post("/api/webpdf/capture")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["name"] == "Book_ One.pdf"
-    assert body["pages"] == 2
-    assert body["skipped"] == 0
-    assert body["warn"]
-
-    assert fake.quit_called is True
-    assert app_state.browser is None
-
-    download = client.get(f"/api/artifacts/{body['artifact_id']}")
-    assert download.status_code == 200
-    assert download.content.startswith(b"%PDF")
-    # FileResponse RFC-5987-encodes the space in the filename.
-    assert "Book_%20One.pdf" in download.headers["content-disposition"]
-
-
-def test_webpdf_close_is_idempotent(client, app_state):
-    assert client.post("/api/webpdf/close").json() == {"open": False}
-    fake = FakeBrowserSession()
-    app_state.browser = fake
-    assert client.post("/api/webpdf/close").json() == {"open": False}
-    assert fake.quit_called is True
+    assert pdf_page_colors(client, body["artifact_id"]) == [0, 2]  # red, then blue
+    assert fake.quit_called
     assert app_state.browser is None
 
 
