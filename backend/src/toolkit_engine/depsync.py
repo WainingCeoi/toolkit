@@ -542,7 +542,7 @@ def _section_header(stripped: str) -> str | None:
 def apply_uv_bumps(pyproject_path: Path, bumps: list[Bump]) -> None:
     """Rewrite the lagging floors in place, byte-for-byte except the quoted specs."""
     replacements = {b.raw: b.raw_new for b in bumps}  # dedup: same req, two tables
-    lines = pyproject_path.read_text(encoding="utf-8").split("\n")
+    lines = pyproject_path.read_text(encoding="utf-8", newline="").split("\n")
     section: str | None = None
     seen: set[str] = set()
     for i, line in enumerate(lines):
@@ -565,7 +565,7 @@ def apply_uv_bumps(pyproject_path: Path, bumps: list[Bump]) -> None:
         raise ValueError(
             f"could not locate {', '.join(sorted(missing))} in {pyproject_path.name}"
         )
-    pyproject_path.write_text("\n".join(lines), encoding="utf-8")
+    pyproject_path.write_text("\n".join(lines), encoding="utf-8", newline="")
 
 
 # --- npm (package.json + package-lock.json) ---
@@ -855,7 +855,7 @@ def _table_span(text: str, table: str) -> tuple[int, int] | None:
 
 def apply_npm_bumps(package_json_path: Path, bumps: list[Bump]) -> None:
     """Rewrite each `"name": "range"` value in place, tolerant of JSON spacing."""
-    text = package_json_path.read_text(encoding="utf-8")
+    text = package_json_path.read_text(encoding="utf-8", newline="")
     for bump in bumps:
         pattern = re.compile(
             r'("' + re.escape(bump.name) + r'"\s*:\s*)"' + re.escape(bump.old) + r'"'
@@ -874,7 +874,7 @@ def apply_npm_bumps(package_json_path: Path, bumps: list[Bump]) -> None:
                 f'could not locate "{bump.name}": "{bump.old}" '
                 f"in {package_json_path.name}"
             )
-    package_json_path.write_text(text, encoding="utf-8")
+    package_json_path.write_text(text, encoding="utf-8", newline="")
 
 
 # --- git ---
@@ -1181,7 +1181,7 @@ def _npm_write_with_retry(
     remaining = list(bumps)
     skipped: list[dict] = []
     for _ in range(_NPM_RETRY_ROUNDS):
-        package_json_path.write_text(original, encoding="utf-8")
+        package_json_path.write_text(original, encoding="utf-8", newline="")
         if not remaining:
             return [], skipped, None
         apply_npm_bumps(package_json_path, remaining)
@@ -1379,8 +1379,10 @@ def _write_manifest(manifest: Manifest, result: dict, originals: dict) -> dict:
     )
     originals.update(
         {
-            str(manifest.path): manifest.path.read_text(encoding="utf-8"),
-            str(lock): lock.read_text(encoding="utf-8") if lock.is_file() else None,
+            str(manifest.path): manifest.path.read_text(encoding="utf-8", newline=""),
+            str(lock): lock.read_text(encoding="utf-8", newline="")
+            if lock.is_file()
+            else None,
         }
     )
 

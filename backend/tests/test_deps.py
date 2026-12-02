@@ -566,6 +566,28 @@ def test_write_manifest_uv_writes_without_committing(tmp_path, monkeypatch):
     assert "# relocked" in (root / "uv.lock").read_text(encoding="utf-8")
 
 
+def test_apply_and_rollback_preserve_crlf_bytes(tmp_path, monkeypatch):
+    _fake_locks(monkeypatch)
+    uv = _uv_project(tmp_path, '[project]\r\ndependencies = ["fastapi>=0.100.0"]\r\n')
+    npm = _npm_project(tmp_path, '{\r\n  "dependencies": {"react": "^18.2.0"}\r\n}')
+    for kind, path, lock, old, new in (
+        ("uv", uv / "pyproject.toml", "uv.lock", b"0.100.0", b"0.115.0"),
+        ("npm", npm / "package.json", "package-lock.json", b"18.2.0", b"19.1.0"),
+    ):
+        lockfile = tmp_path / lock
+        lock_bytes = (
+            SAMPLE_LOCK.replace("\n", "\r\n").encode() if kind == "uv" else b"{\r\n}"
+        )
+        lockfile.write_bytes(lock_bytes)
+        original = path.read_bytes()
+        result = depsync.write_manifest(depsync.Manifest(path, kind, path.name))
+        assert result["written"] == 1, result["error"]
+        assert path.read_bytes() == original.replace(old, new)
+        depsync.restore(result["originals"])
+        assert path.read_bytes() == original
+        assert lockfile.read_bytes() == lock_bytes
+
+
 def test_write_manifest_uv_relocks_after_writing_not_before(tmp_path, monkeypatch):
     root = _uv_project(tmp_path / "proj")
     seen = {}
