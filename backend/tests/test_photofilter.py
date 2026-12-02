@@ -229,13 +229,21 @@ def test_photofilter_uses_the_shipped_rules_when_none_are_sent(client, tmp_path)
 
 
 def test_photofilter_refuses_unsafe_paths_before_starting(client, tmp_path):
-    src = build_src(tmp_path)
+    parent = tmp_path / "Parent.photoslibrary"
+    src = build_src(parent)
+    originals = {p: p.read_bytes() for p in src.rglob("*") if p.is_file()}
     dest = src / "inner.photoslibrary"
     response = client.post(
         "/api/photofilter/run", json={"source": str(src), "dest": str(dest)}
     )
     assert response.status_code == 400
     assert not dest.exists()
+
+    response = client.post(
+        "/api/photofilter/run", json={"source": str(src), "dest": str(parent)}
+    )
+    assert response.status_code == 400
+    assert {p: p.read_bytes() for p in originals} == originals
 
 
 def test_photofilter_cancel_keeps_the_partial_report(

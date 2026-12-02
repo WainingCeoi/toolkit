@@ -65,7 +65,13 @@ async def test_artifact_download_preserves_existing_files_and_saves_requested_by
     output = tmp_path / "archive.zip"
     output.write_bytes(b"existing download")
     data = b"requested artifact"
-    api = adapter(lambda _: httpx.Response(200, content=data))
+    responses = {
+        "/api/jobs/j1": httpx.Response(
+            200, json={"state": "done", "result": {"artifact_id": "a1"}}
+        ),
+        "/api/artifacts/a1": httpx.Response(200, content=data),
+    }
+    api = adapter(lambda request: responses[request.url.path])
     async with Client(create_server(api=api)) as client:
         with pytest.raises(ToolError, match="Output exists"):
             await api.download("/artifacts/a1", str(output))
@@ -73,6 +79,12 @@ async def test_artifact_download_preserves_existing_files_and_saves_requested_by
         args = {"artifact_id": "a1", "output_path": str(output)}
         refused = await client.call_tool("artifact_download", args)
         assert refused.is_error
+        assert output.read_bytes() == b"existing download"
+        job_result = await client.call_tool(
+            "job_result", {"job_id": "j1", "output_path": str(output)}
+        )
+        assert job_result.is_error
+        assert "Output exists" in job_result.content[0].text
         assert output.read_bytes() == b"existing download"
         downloaded = await client.call_tool(
             "artifact_download", {**args, "overwrite": True}
