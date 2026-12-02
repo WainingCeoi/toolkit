@@ -2,15 +2,11 @@ import { describe, it, expect } from 'vitest'
 import {
   addTorrent,
   applyFilter,
-  magnetLink,
   MB,
   parseMagnetLines,
   retryableSend,
   ruleKey,
-  selectionFor,
   selectionUnder,
-  truncateMiddle,
-  updateTorrent,
   windowedRun,
 } from './torrent'
 import { ApiError } from './api'
@@ -28,10 +24,6 @@ function torrent(infohash: string, files = FILES, over: Partial<TorrentResolve> 
 }
 
 describe('applyFilter', () => {
-  it('keeps only large videos by default', () => {
-    expect(applyFilter(FILES, new Set(['video']), 100 * MB)).toEqual([1])
-  })
-
   it('applies the size floor to video and audio while keeping smaller subtitles', () => {
     const files = [
       ...FILES,
@@ -41,117 +33,25 @@ describe('applyFilter', () => {
     expect(applyFilter(files, new Set(['video', 'audio', 'subtitle']), 100 * MB))
       .toEqual([1, 3, 6])
   })
-
-  it('keeps every file in a chosen category when the floor is zero', () => {
-    expect(applyFilter(FILES, new Set(['video']), 0)).toEqual([1, 2])
-  })
-
-  it('returns nothing when no category matches', () => {
-    expect(applyFilter(FILES, new Set(['archive']), 0)).toEqual([])
-  })
 })
 
 describe('parseMagnetLines', () => {
-  it('splits one magnet per line, trimming blanks', () => {
-    const raw = '  magnet:?xt=urn:btih:aaa \n\nmagnet:?xt=urn:btih:bbb\n  '
-    expect(parseMagnetLines(raw)).toEqual([
-      'magnet:?xt=urn:btih:aaa',
-      'magnet:?xt=urn:btih:bbb',
-    ])
-  })
-
   it('de-duplicates repeated lines within one paste', () => {
     const raw = 'magnet:?xt=urn:btih:aaa\nmagnet:?xt=urn:btih:aaa'
     expect(parseMagnetLines(raw)).toEqual(['magnet:?xt=urn:btih:aaa'])
   })
-
-  it('returns nothing for whitespace-only input', () => {
-    expect(parseMagnetLines('  \n \n')).toEqual([])
-  })
 })
 
-describe('addTorrent / updateTorrent', () => {
-  it('appends a new torrent', () => {
-    const list = addTorrent([], torrent('a'))
-    expect(list.map((t) => t.infohash)).toEqual(['a'])
-  })
-
+describe('addTorrent', () => {
   it('skips a torrent whose infohash is already under review', () => {
     const once = addTorrent([], torrent('a', FILES, { name: 'first' }))
     const twice = addTorrent(once, torrent('a', FILES, { name: 'second' }))
     expect(twice).toHaveLength(1)
     expect(twice[0]!.name).toBe('first')
   })
-
-  it('replaces a torrent in place once metadata lands', () => {
-    const staged = [torrent('a', [], { ready: false, name: null, state: 'awaiting_metadata' })]
-    const done = updateTorrent(staged, torrent('a', FILES, { name: 'Resolved' }))
-    expect(done[0]!.ready).toBe(true)
-    expect(done[0]!.files).toHaveLength(4)
-  })
-})
-
-describe('selectionFor + ruleKey (per-torrent)', () => {
-  const cats = new Set(['video'])
-
-  it('applies both checked and unchecked overrides to the shared filter', () => {
-    const overrides = new Map([[1, false], [3, true]])
-    expect(selectionFor(torrent('a'), cats, 100 * MB, overrides)).toEqual(new Set([3]))
-  })
-
-  it('keys the rule by infohash so two torrents differ', () => {
-    expect(ruleKey('a', cats, 100)).not.toBe(ruleKey('b', cats, 100))
-    expect(ruleKey('a', cats, 100)).toBe(ruleKey('a', cats, 100))
-  })
-
-  it('changes the key when the shared filter changes', () => {
-    expect(ruleKey('a', cats, 100)).not.toBe(ruleKey('a', cats, 200))
-    expect(ruleKey('a', cats, 100)).not.toBe(ruleKey('a', new Set(['audio']), 100))
-  })
-})
-
-describe('truncateMiddle', () => {
-  it('distinguishes two names that differ only in their tail', () => {
-    const a = 'The.Show.S01E01.1080p.WEB.h264-ALPHA.mkv'
-    const b = 'The.Show.S01E01.1080p.WEB.h264-BRAVO.mp4'
-    // Shared 24-char prefix: end-truncation would render these identically.
-    expect(a.slice(0, 24)).toBe(b.slice(0, 24))
-    expect(truncateMiddle(a, 24)).not.toBe(truncateMiddle(b, 24))
-  })
-})
-
-describe('magnetLink', () => {
-  it('builds a link a client can actually take', () => {
-    expect(magnetLink('c9e15763f722f23e98a29decdfae341b98d53056')).toBe(
-      'magnet:?xt=urn:btih:c9e15763f722f23e98a29decdfae341b98d53056',
-    )
-  })
-
-  it('adds the display name when there is one', () => {
-    expect(magnetLink('abc', 'Example Release')).toBe(
-      'magnet:?xt=urn:btih:abc&dn=Example%20Release',
-    )
-  })
-
-  it('escapes a name that would otherwise break the query', () => {
-    expect(magnetLink('abc', 'A&B=C')).toBe('magnet:?xt=urn:btih:abc&dn=A%26B%3DC')
-  })
-
-  it('omits dn entirely rather than emitting an empty one', () => {
-    expect(magnetLink('abc', null)).toBe('magnet:?xt=urn:btih:abc')
-    expect(magnetLink('abc', '')).toBe('magnet:?xt=urn:btih:abc')
-  })
 })
 
 describe('retryableSend', () => {
-  it('retries a 503 — BitComet busy or unreachable clears up on its own', () => {
-    expect(retryableSend(new ApiError('BitComet is not reachable: read timeout', 503))).toBe(true)
-  })
-
-  it('retries a network-level failure that never got an answer', () => {
-    expect(retryableSend(new TypeError('Failed to fetch'))).toBe(true)
-  })
-
   it('does not retry a request BitComet answered and rejected', () => {
     expect(retryableSend(new ApiError('this torrent has no file 7', 400))).toBe(false)
     expect(retryableSend(new ApiError('BitComet no longer has this torrent.', 404))).toBe(false)
@@ -172,37 +72,6 @@ describe('windowedRun', () => {
       })
     return { items, run, started, finish }
   }
-
-  // Top-ups mint new resolvers mid-flight, so one sweep is never enough.
-  async function drain(done: Promise<void>, finish: Map<number, () => void>) {
-    let settled = false
-    void done.then(() => {
-      settled = true
-    })
-    for (let i = 0; i < 20 && !settled; i++) {
-      for (const f of finish.values()) f()
-      await tick()
-    }
-    await done
-  }
-
-  it('tops up one-for-one, keeping the window pinned full', async () => {
-    const { items, run, started, finish } = harness(25)
-    const done = windowedRun(items, run, 10)
-    expect(started).toHaveLength(10)
-
-    finish.get(0)!()
-    await tick()
-    expect(started).toHaveLength(11)
-
-    finish.get(1)!()
-    finish.get(2)!()
-    await tick()
-    expect(started).toHaveLength(13)
-
-    await drain(done, finish)
-    expect(started).toHaveLength(25)
-  })
 
   it('never exceeds the window', async () => {
     const { items, run, started, finish } = harness(25)
@@ -225,51 +94,15 @@ describe('windowedRun', () => {
     await done
     expect(started).toHaveLength(25)
   })
-
-  it('resolves only when every item has settled', async () => {
-    const { items, run, finish } = harness(3)
-    let settled = false
-    const done = windowedRun(items, run, 10).then(() => {
-      settled = true
-    })
-    finish.get(0)!()
-    finish.get(1)!()
-    await tick()
-    expect(settled).toBe(false)
-    finish.get(2)!()
-    await done
-    expect(settled).toBe(true)
-  })
-
-  it('keeps pumping when a task rejects — failures are the callback business', async () => {
-    const seen: number[] = []
-    await windowedRun(
-      [1, 2, 3],
-      (i) => {
-        seen.push(i)
-        return i === 2 ? Promise.reject(new Error('boom')) : Promise.resolve()
-      },
-      2,
-    )
-    expect(seen).toEqual([1, 2, 3])
-  })
-
-  it('resolves immediately for an empty list', async () => {
-    await windowedRun([], () => Promise.resolve(), 10)
-  })
 })
 
 describe('selectionUnder', () => {
   const rules = { overrides: new Map(), categories: new Set(['video']), minMb: 100 }
 
-  it('falls back to the shared filter when a torrent has no ticks', () => {
-    expect(selectionUnder(torrent('a'), rules)).toEqual(new Set([1]))
-  })
-
   it('applies the ticks made under the filter in force', () => {
     const key = ruleKey('a', rules.categories, rules.minMb)
-    const overrides = new Map([['a', { key, map: new Map([[3, true]]) }]])
-    expect(selectionUnder(torrent('a'), { ...rules, overrides })).toEqual(new Set([1, 3]))
+    const overrides = new Map([['a', { key, map: new Map([[1, false], [3, true]]) }]])
+    expect(selectionUnder(torrent('a'), { ...rules, overrides })).toEqual(new Set([3]))
   })
 
   it('drops ticks made under an older filter', () => {

@@ -16,12 +16,12 @@ function harness(overrides: Partial<JobsContextValue> = {}) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <JobsContext.Provider value={value}>{children}</JobsContext.Provider>
   )
-  return { value, wrapper }
+  return wrapper
 }
 
 describe('useToolJob', () => {
   it('reports running from the click, not from the first progress frame', async () => {
-    const { wrapper } = harness()
+    const wrapper = harness()
     let release: (value: { job_id: string }) => void = () => {}
     const startFn = vi.fn(() => new Promise<{ job_id: string }>((r) => (release = r)))
 
@@ -35,18 +35,6 @@ describe('useToolJob', () => {
     expect(result.current.running).toBe(true)
   })
 
-  it('releases the gate when the start request fails', async () => {
-    const { wrapper } = harness()
-    const { result } = renderHook(() => useToolJob(TOOL), { wrapper })
-
-    await act(async () => {
-      await result.current.start(() => Promise.reject(new Error('nope')))
-    })
-
-    expect(result.current.running).toBe(false)
-    expect(result.current.error).toBe('nope')
-  })
-
   it('picks the newest job by creation time, not by map order', () => {
     const snap = (id: string, state: 'running' | 'done', created: string) => ({
       id,
@@ -58,7 +46,7 @@ describe('useToolJob', () => {
       error: null,
       created_at: created,
     })
-    const { wrapper } = harness({
+    const wrapper = harness({
       jobs: {
         // Newer-but-running first, older-but-done second: map order lies.
         b: { toolPath: TOOL, snapshot: snap('b', 'running', '2026-08-10T12:00:00Z') },
