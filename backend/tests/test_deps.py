@@ -772,6 +772,35 @@ def _fake_syncs(monkeypatch):
     monkeypatch.setattr(depsync, "npm_latest", lambda folder: (LATEST, None))
 
 
+def test_npm_apply_accepts_a_reviewed_version_with_surrounding_space(
+    client, tmp_path, monkeypatch
+):
+    package = (
+        _npm_project(tmp_path, '{"dependencies": {"react": " ^18.2.0 "}}\n')
+        / "package.json"
+    )
+    _fake_syncs(monkeypatch)
+    _fake_locks(monkeypatch)
+
+    folder = {"folder": str(tmp_path)}
+    scan = client.post("/api/deps/scan", json=folder)
+    assert scan.status_code == 200
+    job_id = scan.json()["job_id"]
+    snapshot = _wait(client, job_id)
+    assert snapshot["state"] == "done"
+    (target,) = snapshot["result"]["targets"]
+    assert [bump["new"] for bump in target["bumps"]] == ["^19.1.0"]
+
+    apply = client.post(
+        "/api/deps/apply", json={**folder, "scan_job_id": job_id, "commit": False}
+    )
+    assert apply.status_code == 200
+    result = apply.json()
+    assert result["results"][0]["error"] is None, result["results"][0]["error"]
+    assert result["written_total"] == 1
+    assert package.read_text() == '{"dependencies": {"react": "^19.1.0"}}\n'
+
+
 @requires_git
 @pytest.mark.parametrize("operation", ["scan", "apply"])
 def test_projects_overlap_with_backend_before_frontend(

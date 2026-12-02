@@ -842,17 +842,16 @@ def _npm_bump(table: str, name: str, declared, latest: str) -> Bump | None:
         return None
     if _semver_release(latest) <= _semver_release(current):
         return None
-    old = declared.strip()
     new = f"{operator}{latest}"
-    if new == old:
+    if new == declared.strip():
         return None
     return Bump(
         name=name,
         table=table,
-        old=old,
+        old=declared,
         new=new,
         major=_semver_release(latest)[0] > _semver_release(current)[0],
-        raw=f'"{name}": "{old}"',
+        raw=f'"{name}": {json.dumps(declared)}',
         raw_new=f'"{name}": "{new}"',
     )
 
