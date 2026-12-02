@@ -28,6 +28,9 @@ Open the frontend address printed in Terminal, normally
 port 8000. Keep Terminal open while using the app and press **Ctrl-C** to stop
 both services.
 
+After preparing the checkout, run `make test` to run both test suites in
+parallel, followed by the remaining checks and the frontend build.
+
 Choose a tool from the sidebar, or press **/** to search. Open tools appear as
 tabs along the bottom, so you can switch tools while a task is running.
 

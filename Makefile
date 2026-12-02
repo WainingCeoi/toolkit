@@ -20,7 +20,8 @@ help:
 	  '  make init  Destructive local reset of Git-ignored configuration, data and files.' \
 	  '             Previews changes, requires confirmation, and rebuilds without starting the app.' \
 	  '             EXTRAS= omits MinerU.' \
-	  '  make test  Run tests, lint, type checks and build with prepared dependencies.' \
+	  '  make test  Run both test suites in parallel, then lint, type checks and build.' \
+	  '             Shows live progress in a terminal.' \
 	  '             TEST_SUITE=all|backend|frontend selects suites.' \
 	  '             TEST_WORKERS=auto|N|0 controls Vitest workers.' \
 	  '  See docs/getting-started.md for setup, docs/development.md for reset and checks,' \

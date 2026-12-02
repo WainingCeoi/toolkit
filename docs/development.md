@@ -10,7 +10,7 @@ Run these commands from the project root after installing the
 | `make` or `make help` | Show the commands and options. |
 | `make dev` | Prepare dependencies and start both services with automatic reload. |
 | `make init` | Preview and confirm a destructive local reset, rebuild the environment, and exit. |
-| `make test` | Run both test suites, code checks, and the frontend build. |
+| `make test` | Run both test suites in parallel, then run code checks and the frontend build. |
 
 Use `make dev PORT=9000 FRONTEND_PORT=5174` to change either port. Both services
 bind to loopback. If a requested port is occupied, choose another port or stop
@@ -39,6 +39,11 @@ and `(cd frontend && pnpm install --frozen-lockfile)` from the project root.
 The frontend install provides the pinned Node.js runtime for `pnpm run` scripts.
 `make test` prints its temporary run directory, which contains `backend.log` and
 `frontend.log` for the selected suites, including the frontend build results.
+The terminal shows live pytest case counts and Vitest file and case counts.
+Piped output and CI show a single test summary, followed by the remaining
+checks. Failures include the tail of the relevant step's log. Press **Ctrl-C**
+to stop both suites.
+
 Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` for one suite and its checks.
 `TEST_WORKERS=auto` sizes the Vitest pool using available CPU and memory. A
 positive integer sets the worker limit, and `TEST_WORKERS=0` runs serially.
