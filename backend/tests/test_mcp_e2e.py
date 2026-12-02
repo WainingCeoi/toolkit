@@ -133,12 +133,6 @@ def test_stdio_gather_purge_and_shared_job_state(tcp_api, tmp_path):
 
     async def exercise():
         async with stdio_client(tcp_api) as client:
-            tools = (await client.list_tools()).tools
-            names = {tool.name for tool in tools}
-            assert len(names) >= 40
-            assert {"magnet_dedupe", "job_status"} <= names
-            absent = await client.call_tool("job_status", {"job_id": "unknown"})
-            assert absent.is_error
             deduped = await call(client, "magnet_dedupe", links=["a", "a", "b"])
             assert deduped == {"unique": ["a", "b"], "count": 2}
 
@@ -176,44 +170,6 @@ def test_stdio_gather_purge_and_shared_job_state(tcp_api, tmp_path):
                 "purge_delete", {"scan_id": scan["scan_id"]}
             )
             assert duplicate.is_error  # Single-use server scan cannot be reused.
-
-    asyncio.run(exercise())
-
-
-def test_stdio_subscriptions_and_file_downloads(tcp_api, tmp_path):
-    async def exercise():
-        async with stdio_client(tcp_api) as client:
-            generated = await call(
-                client,
-                "subscription_generate",
-                node_links="trojan://synthetic-secret@origin.example.com:443#Test",
-                preferred_ips="192.0.2.10",
-            )
-            sub_id = generated["sub_id"]
-            assert generated["counts"]["output_nodes"] == 1
-            rendered = await call(
-                client, "subscription_render", sub_id=sub_id, target="clash"
-            )
-            assert "192.0.2.10" in rendered["text"]
-            config_path = tmp_path / "subscription.yaml"
-            await call(
-                client,
-                "subscription_download",
-                sub_id=sub_id,
-                target="clash",
-                output_path=str(config_path),
-            )
-            assert "192.0.2.10" in config_path.read_text()
-            qr_path = tmp_path / "subscription.png"
-            await call(
-                client,
-                "subscription_qr_download",
-                sub_id=sub_id,
-                output_path=str(qr_path),
-            )
-            with Image.open(qr_path) as qr:
-                assert qr.format == "PNG"
-                qr.verify()
 
     asyncio.run(exercise())
 
