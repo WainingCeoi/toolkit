@@ -68,7 +68,7 @@ When upgrading `backend/.python-version`, update the uv version pinned in
 `.github/workflows/ci.yml` in the same change. Choose a uv release whose download
 catalog includes the new Python version for the macOS runner.
 
-When upgrading [frontend/.node-version](../frontend/.node-version), set
-`devEngines.runtime.version` in `frontend/package.json` to the same version and
-run `pnpm install` from `frontend/` to update the lockfile. The frontend dependency
-check in `make test` verifies that the two pins and the installed runtime agree.
+The [Dependency Upgrader](tools.md#dependency-upgrader) updates Toolkit's Node
+pin, matching `devEngines.runtime.version`, and pnpm lockfile together. For a
+manual upgrade, update both pins and run `pnpm install` from `frontend/`.
+`make test` checks that the pins and installed runtime agree.
