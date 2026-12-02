@@ -642,6 +642,7 @@ def test_write_manifest_npm_skips_peer_conflicts_and_keeps_the_rest(
         calls["n"] += 1
         if calls["n"] == 1:
             return False, (
+                "npm error code ERESOLVE\n"
                 "npm error Could not resolve dependency:\n"
                 'npm error dev eslint@"^10.7.0" from the root project\n'
                 "npm error Conflicting peer dependency: eslint@10.7.0\n"
@@ -658,6 +659,35 @@ def test_write_manifest_npm_skips_peer_conflicts_and_keeps_the_rest(
     text = (root / "package.json").read_text(encoding="utf-8")
     assert '"react": "^19.1.0"' in text
     assert '"eslint": "^9.15.0"' in text
+
+
+def test_write_manifest_reports_npm_etarget_without_retry(tmp_path, monkeypatch):
+    root = _npm_project(tmp_path / "web")
+    package = root / "package.json"
+    original = package.read_bytes()
+    log = (
+        "npm error code ETARGET\n"
+        "npm error notarget No matching version found for eslint@^10.7.0.\n"
+        "npm error notarget In most cases you or one of your dependencies "
+        "are requesting a package version that doesn't exist."
+    )
+    calls = []
+
+    def fake_refresh(folder):
+        calls.append(folder)
+        return (False, log) if len(calls) == 1 else (True, "ok")
+
+    monkeypatch.setattr(depsync, "npm_latest", lambda folder: (LATEST, None))
+    monkeypatch.setattr(depsync, "npm_lock_refresh", fake_refresh)
+    manifest = depsync.Manifest(package, "npm", package.name)
+
+    result = depsync.write_manifest(manifest)
+
+    assert calls == [str(root)]
+    assert result["error"] == f"npm lock refresh failed:\n{log}"
+    assert result["skipped"] == []
+    assert result["written"] == 0
+    assert package.read_bytes() == original
 
 
 def test_write_manifest_npm_rolls_back_when_no_culprit_is_named(tmp_path, monkeypatch):

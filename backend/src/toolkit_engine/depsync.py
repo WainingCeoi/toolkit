@@ -1222,6 +1222,12 @@ def _js_latest(manifest: Manifest) -> tuple[dict[str, str], str | None]:
 
 def _eresolve_culprits(log: str, candidates: set[str]) -> set[str]:
     """Which of the packages we bumped does npm name in its ERESOLVE report."""
+    if not re.search(
+        r"^npm (?:error|err!) code ERESOLVE[ \t]*\r?$",
+        log,
+        re.IGNORECASE | re.MULTILINE,
+    ):
+        return set()
     found = set()
     for name in candidates:
         # Anchored so "eslint" does not match "eslint-plugin-react@...".
