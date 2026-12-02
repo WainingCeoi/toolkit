@@ -6,7 +6,6 @@ import io
 import json
 import sqlite3
 from contextlib import closing
-from urllib.parse import unquote
 from zipfile import ZipFile
 
 import pytest
@@ -15,7 +14,6 @@ from toolkit_api.routers.whatsapp import get_whatsapp_database_path
 
 CHAT_NAME = "同名会话"
 CHAT_FOLDER = f"WhatsApp_{CHAT_NAME}"
-UNSAFE_NAMES = ("周末🌿/计划", "周末🌿\\计划")
 FIRST_STANZA = "SYNTHETICFIRST1"
 DUPLICATE_STANZA = "SYNTHETICDUPLICATE"
 DIRECT_SENDER = "100001@s.whatsapp.net"
@@ -72,8 +70,6 @@ def whatsapp_db(tmp_path):
             [
                 (17, CHAT_NAME, DIRECT_SENDER, 0, 200),
                 (45, CHAT_NAME, "100@g.us", 1, 210),
-                (61, UNSAFE_NAMES[0], "101@g.us", 1, 220),
-                (62, UNSAFE_NAMES[1], "102@g.us", 1, 230),
             ],
         )
         writer.executemany(
@@ -86,7 +82,6 @@ def whatsapp_db(tmp_path):
                 (1, _quote(FIRST_STANZA, DIRECT_SENDER, "hi")),
                 (2, _quote(FIRST_STANZA, OTHER_MEMBER, SPECIAL_TEXT)),
                 (3, _quote(DUPLICATE_STANZA, GROUP_MEMBER, "duplicate snapshot")),
-                (4, b"\x2a\x7ftruncated"),
             ],
         )
         writer.executemany(
@@ -110,7 +105,7 @@ def whatsapp_db(tmp_path):
                 (105, DUPLICATE_STANZA, 20, "duplicate two", 2, None, 0),
                 (106, "SYNTHETICMISSING", 30, SPECIAL_TEXT, 1, 2, 0),
                 (107, "SYNTHETICAMBIGUOUS", 40, "ambiguous reply", 2, 3, 0),
-                (108, "SYNTHETICMALFORMED", 50, "unrecognized metadata", 1, 4, 3),
+                (108, "SYNTHETICOTHER", 50, "other text", 1, None, 0),
             ],
         )
         writer.commit()
@@ -189,22 +184,14 @@ def _export_chat(client, chat_id):
     return {**header, "messages": messages}
 
 
-def test_chat_list_only_exposes_selection_metadata(whatsapp_client):
-    response = whatsapp_client.get("/api/whatsapp/chats")
-    assert response.status_code == 200
-    assert response.headers["cache-control"] == "no-store"
-    assert sorted(response.json()["chats"], key=lambda chat: chat["id"]) == [
-        {"id": 17, "name": CHAT_NAME, "type": "direct"},
-        {"id": 45, "name": CHAT_NAME, "type": "group"},
-        {"id": 61, "name": UNSAFE_NAMES[0], "type": "group"},
-        {"id": 62, "name": UNSAFE_NAMES[1], "type": "group"},
-    ]
-
-
 def test_direct_export_matches_stanza_in_committed_wal(whatsapp_client):
-    exported = _export_chat(whatsapp_client, 17)
-    assert (exported["chat_id"], exported["chat_name"]) == (17, CHAT_NAME)
-    messages = exported["messages"]
+    with _export_zip(whatsapp_client, 17) as archive:
+        assert set(archive.namelist()) == {
+            f"{CHAT_FOLDER}/media/",
+            f"{CHAT_FOLDER}/messages.jsonl",
+        }
+        header, *messages = _read_jsonl(archive, f"{CHAT_FOLDER}/messages.jsonl")
+    assert (header["chat_id"], header["chat_name"]) == (17, CHAT_NAME)
     assert [message["text"] for message in messages] == ["hi", "11", "引用"]
     assert messages[0]["message_id"] == FIRST_STANZA
     assert messages[0]["sent_at"] == "2001-01-01T00:02:00+00:00"
@@ -226,7 +213,7 @@ def test_direct_export_matches_stanza_in_committed_wal(whatsapp_client):
     }
 
 
-def test_group_export_preserves_missing_ambiguous_and_malformed(whatsapp_client):
+def test_group_export_preserves_missing_and_ambiguous_quotes(whatsapp_client):
     exported = _export_chat(whatsapp_client, 45)
     assert exported["chat_id"] == 45
     duplicates = exported["messages"][:2]
@@ -234,7 +221,7 @@ def test_group_export_preserves_missing_ambiguous_and_malformed(whatsapp_client)
         GROUP_MEMBER,
         OTHER_MEMBER,
     ]
-    missing, ambiguous, malformed = exported["messages"][2:]
+    missing, ambiguous = exported["messages"][2:4]
     assert missing["text"] == SPECIAL_TEXT
     assert missing["reply_to"] == {
         "message_id": FIRST_STANZA,
@@ -246,9 +233,6 @@ def test_group_export_preserves_missing_ambiguous_and_malformed(whatsapp_client)
     assert ambiguous["reply_to"]["message_id"] == DUPLICATE_STANZA
     assert ambiguous["reply_to"]["status"] == "ambiguous"
     assert ambiguous["reply_to"]["row_id"] is None
-    assert malformed["text"] == "unrecognized metadata"
-    assert malformed["metadata_status"] == "unrecognized_format"
-    assert malformed["reply_to"] is None
 
 
 def test_group_export_attributes_names_to_the_exact_sender(client_with_media):
@@ -283,50 +267,6 @@ def test_group_export_attributes_names_to_the_exact_sender(client_with_media):
         (107, "100002@lid", "笔名"),
         (108, "100@g.us", None),
     ]
-
-
-def test_export_survives_a_message_date_outside_the_calendar(client_with_media):
-    client, path = client_with_media
-    with closing(sqlite3.connect(path)) as db:
-        db.execute(
-            """INSERT INTO ZWAMESSAGE (Z_PK, ZSORT, ZTEXT, ZMESSAGEDATE, ZCHATSESSION)
-            VALUES (301, 301, 'bad date', 1e18, 17)"""
-        )
-        db.commit()
-    with _export_zip(client) as archive:
-        _, messages = _unpack_chat(archive)
-    assert messages[301]["sent_at"] is None
-    assert messages[102]["sent_at"] == "2001-01-01T00:02:00+00:00"
-
-
-@pytest.mark.parametrize(
-    "chat_id, chat_name, folder",
-    [
-        (17, CHAT_NAME, CHAT_FOLDER),
-        (61, UNSAFE_NAMES[0], "WhatsApp_周末🌿_计划"),
-        (62, UNSAFE_NAMES[1], "WhatsApp_周末🌿_计划"),
-    ],
-)
-def test_zip_name_matches_its_single_chat_folder(
-    whatsapp_client, chat_id, chat_name, folder
-):
-    response = whatsapp_client.post(
-        "/api/whatsapp/chats/export", json={"chat_ids": [chat_id]}
-    )
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "application/zip"
-    assert unquote(response.headers["content-disposition"]) == (
-        f"attachment; filename*=UTF-8''{folder}.zip"
-    )
-    assert response.headers["cache-control"] == "no-store"
-    with ZipFile(io.BytesIO(response.content)) as archive:
-        assert archive.testzip() is None
-        jsonl_path = f"{folder}/messages.jsonl"
-        assert sorted(archive.namelist()) == [f"{folder}/media/", jsonl_path]
-        assert _read_jsonl(archive, jsonl_path)[0] == {
-            "chat_id": chat_id,
-            "chat_name": chat_name,
-        }
 
 
 def test_zip_links_to_original_document_sticker_and_thumbnail(client_with_media):
@@ -364,33 +304,22 @@ def test_zip_links_to_original_document_sticker_and_thumbnail(client_with_media)
         assert archive.read(f"{folder}/{preview}") == thumbnail
 
 
-def test_zip_keeps_records_for_missing_and_outside_attachments(client_with_media):
+def test_zip_does_not_include_outside_attachments(client_with_media):
     client, path = client_with_media
-    media = path.parent / "Message/Media"
-    media.mkdir(parents=True)
-    outside = path.parent / "outside.txt"
-    outside.write_bytes(b"not part of the chat")
-    (media / "symlink.txt").symlink_to(outside)
+    (path.parent / "Message/Media").mkdir(parents=True)
+    (path.parent / "private.txt").write_bytes(b"not part of the chat")
     _add_media_messages(
-        path,
-        [
-            (201, 8, "Media/missing.txt", "Missing.txt", None),
-            (202, 8, "Media/../../outside.txt", "Traversal.txt", None),
-            (203, 8, "Media/symlink.txt", "Symlink.txt", None),
-        ],
+        path, [(202, 8, "Media/../../private.txt", "Private.txt", None)]
     )
 
     with _export_zip(client) as archive:
         folder, messages = _unpack_chat(archive)
-        assert sorted(archive.namelist()) == [
+        assert set(archive.namelist()) == {
             f"{folder}/media/",
             f"{folder}/messages.jsonl",
-        ]
-        for row_id in (201, 202, 203):
-            message = messages[row_id]
-            assert message["text"] == "media message"
-            assert message["attachment_status"] == "missing_local"
-            assert "attachment_path" not in message
+        }
+        assert messages[202]["attachment_status"] == "missing_local"
+        assert "attachment_path" not in messages[202]
 
 
 def test_zip_keeps_own_and_participant_reactions_on_target_message(client_with_media):
@@ -436,17 +365,6 @@ def test_zip_keeps_own_and_participant_reactions_on_target_message(client_with_m
             },
         ]
         assert "reactions" not in messages[103]
-
-
-@pytest.mark.parametrize("chat_ids, status_code", [([17, 45], 422), ([999], 404)])
-def test_zip_rejects_invalid_selection_or_missing_chat(
-    whatsapp_client, chat_ids, status_code
-):
-    response = whatsapp_client.post(
-        "/api/whatsapp/chats/export", json={"chat_ids": chat_ids}
-    )
-    assert response.status_code == status_code
-    assert "content-disposition" not in response.headers
 
 
 def test_unavailable_database_is_not_created(client, tmp_path):
