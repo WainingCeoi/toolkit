@@ -134,6 +134,18 @@ def _workspace_match(folder: Path, pattern: str) -> bool:
     )
 
 
+def _workspace_contains(relative: Path, packages: object) -> bool:
+    if not isinstance(packages, list):
+        return False
+    matches = [
+        pattern
+        for pattern in packages
+        if isinstance(pattern, str)
+        and _workspace_match(relative, pattern.removeprefix("!"))
+    ]
+    return bool(matches) and not any(p.startswith("!") for p in matches)
+
+
 def _pnpm_workspace(folder: Path) -> tuple[Path | None, dict]:
     """Find the nearest pnpm workspace and check its package patterns."""
     for root in (folder, *folder.parents):
@@ -148,32 +160,44 @@ def _pnpm_workspace(folder: Path) -> tuple[Path | None, dict]:
             data = {}
         if root == folder:
             return root, data
-        packages = data.get("packages")
-        if isinstance(packages, list):
-            relative = folder.relative_to(root)
-            matches = [
-                pattern
-                for pattern in packages
-                if isinstance(pattern, str)
-                and _workspace_match(relative, pattern.removeprefix("!"))
-            ]
-            if any(not p.startswith("!") for p in matches) and not any(
-                p.startswith("!") for p in matches
-            ):
-                return root, data
+        if _workspace_contains(folder.relative_to(root), data.get("packages")):
+            return root, data
         break
     return None, {}
 
 
-def _js_manifest(path: Path, base: Path) -> Manifest | None:
-    """Use the declared manager first, then the project or workspace lockfile."""
+def _read_package_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError, ValueError:
-        return None
-    if not isinstance(data, dict) or not any(
-        isinstance(data.get(t), dict) and data[t] for t in _NPM_TABLES
-    ):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _yarn_or_bun_member(folder: Path, boundary: Path) -> bool:
+    for root in folder.parents:
+        if not root.is_relative_to(boundary):
+            break
+        data = _read_package_json(root / "package.json")
+        packages = data.get("workspaces")
+        if isinstance(packages, dict):  # Yarn also accepts { "packages": [...] }.
+            packages = packages.get("packages")
+        if _workspace_contains(folder.relative_to(root), packages):
+            manager = data.get("packageManager")
+            if isinstance(manager, str) and manager.partition("@")[0] in {
+                "yarn",
+                "bun",
+            }:
+                return True
+            if any((root / name).is_file() for name in _NPM_ALT_LOCKS):
+                return True
+    return False
+
+
+def _js_manifest(path: Path, base: Path, boundary: Path) -> Manifest | None:
+    """Use the declared manager first, then the project or workspace lockfile."""
+    data = _read_package_json(path)
+    if not any(isinstance(data.get(t), dict) and data[t] for t in _NPM_TABLES):
         return None
 
     folder = path.parent
@@ -181,7 +205,7 @@ def _js_manifest(path: Path, base: Path) -> Manifest | None:
     declared = data.get("packageManager")
     manager = declared.partition("@")[0] if isinstance(declared, str) else ""
     npm_lock = (folder / "package-lock.json").is_file()
-    if manager in {"yarn", "bun"}:
+    if manager in {"yarn", "bun"} or _yarn_or_bun_member(folder, boundary):
         return None
     if manager == "npm":
         return Manifest(path, "npm", rel)
@@ -227,6 +251,9 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
     if err:
         return [], err
     base = base.resolve()  # git reports realpaths; a symlinked root must still match
+    boundary = next(
+        (p for p in (base, *base.parents) if (p / ".git").exists()), Path(base.anchor)
+    )
     found: list[Manifest] = []
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = [
@@ -238,7 +265,7 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
             workspace = find_uv_workspace(here)
             found.append(Manifest(p, "uv", str(p.relative_to(base)), workspace))
         if "package.json" in filenames:
-            manifest = _js_manifest(here / "package.json", base)
+            manifest = _js_manifest(here / "package.json", base, boundary)
             if manifest is not None:
                 found.append(manifest)
         for name, kind in _RUNTIME_FILES.items():

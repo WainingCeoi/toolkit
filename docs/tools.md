@@ -72,6 +72,9 @@ folder (possible only through the API or MCP), Apply does not upgrade uv
 dependencies; it only raises their minimum versions to the versions already
 in `uv.lock`.
 
+Scanning skips members of Yarn and Bun workspaces, including when the selected
+folder is a member.
+
 For npm and pnpm, only entries in `dependencies`, `devDependencies`, and
 `optionalDependencies` written as `1.2.3`, `^1.2.3`, `~1.2.3`, or `>=1.2.3`
 are upgraded. Anything else is left unchanged and is not listed, including

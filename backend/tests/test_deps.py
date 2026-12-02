@@ -183,6 +183,32 @@ def test_find_manifests_selects_pnpm_without_selecting_yarn_or_bun(tmp_path):
     }
 
 
+@requires_git
+def test_member_scan_respects_yarn_and_bun_workspace_ownership(tmp_path):
+    _npm_project(tmp_path, '{"packageManager":"yarn@4.0.0","workspaces":["**"]}')
+    for name, config in (
+        (
+            "yarn",
+            '{"packageManager":"yarn@4.0.0","workspaces":{"packages":["pkgs/*"]}}',
+        ),
+        ("bun", '{"workspaces":["pkgs/*"]}'),
+        ("npm", '{"workspaces":["pkgs/*"]}'),
+    ):
+        repo = _init_git(_npm_project(tmp_path / name, config))
+        if name == "bun":
+            (repo / "bun.lock").touch()
+        member = _npm_project(repo / "pkgs" / "a")
+        independent = _npm_project(repo / "other")
+
+        for folder, expected in (
+            (member, ["npm"] if name == "npm" else []),
+            (independent, ["npm"]),
+        ):
+            manifests, error = depsync.find_manifests(str(folder))
+            assert error is None
+            assert [m.kind for m in manifests] == expected
+
+
 def test_find_manifests_rejects_empty_and_relative(tmp_path):
     _, err = depsync.find_manifests("")
     assert err and "No folder given" in err
