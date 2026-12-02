@@ -333,8 +333,7 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
 
 @router.post("/apply", response_model=ApplyOut)
 def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
-    manifests = _apply_targets(req)
-    preview = _scan_for_apply(req, jobs)
+    manifests, preview = _apply_targets(req, jobs)
     root = _root_key(req.folder)
     try:
         with _exclusive_root(root, manifests, legacy_uv=preview is None) as locks:
@@ -346,8 +345,7 @@ def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
 @router.post("/apply/start", response_model=JobStartedOut)
 def start_apply(req: ApplyIn, jobs: JobsDep) -> JobStartedOut:
     """Apply in the existing job pool; cancellation does not undo completed work."""
-    manifests = _apply_targets(req)
-    preview = _scan_for_apply(req, jobs)
+    manifests, preview = _apply_targets(req, jobs)
     root = _root_key(req.folder)
 
     def worker(job: Job) -> dict:
@@ -365,12 +363,21 @@ def start_apply(req: ApplyIn, jobs: JobsDep) -> JobStartedOut:
     return JobStartedOut(job_id=job.id)
 
 
-def _apply_targets(req: ApplyIn) -> list[depsync.Manifest]:
+def _apply_targets(
+    req: ApplyIn, jobs: JobRegistry
+) -> tuple[list[depsync.Manifest], dict | None]:
     """Shared preflight for synchronous and job-based apply."""
     manifests, err = depsync.find_manifests(req.folder)
     if err:
         raise HTTPException(status_code=400, detail=err)
-    if not manifests:
+    preview = _scan_for_apply(req, jobs)
+    if preview is not None:
+        reviewed = {(target["rel"], target["kind"]) for target in preview["targets"]}
+        # uv also checks whether the set of workspace manifests has changed.
+        manifests = [
+            m for m in manifests if m.kind == "uv" or (m.rel, m.kind) in reviewed
+        ]
+    elif not manifests:
         raise HTTPException(status_code=400, detail=_NO_MANIFESTS)
 
     # Check git up front, so a non-repo never leaves manifests edited.
@@ -379,7 +386,7 @@ def _apply_targets(req: ApplyIn) -> list[depsync.Manifest]:
             if depsync.git_root(str(manifest.path.parent)) is None:
                 raise HTTPException(status_code=400, detail=_NOT_A_REPO)
 
-    return manifests
+    return manifests, preview
 
 
 def _scan_for_apply(req: ApplyIn, jobs: JobRegistry) -> dict | None:
@@ -474,6 +481,10 @@ def _apply_manifests(
     # Never interrupt one halfway through or claim that cancellation rolls it back.
     releases = RuntimeReleases()
     reviewed_uv = _reviewed_uv_workspaces(manifests, preview)
+    reviewed = {
+        (target["rel"], target["kind"]): target
+        for target in (preview["targets"] if preview is not None else [])
+    }
 
     def turn(target: depsync.Manifest, uv_order: dict[Path, int]) -> tuple[bool, int]:
         workspace = target.workspace or target.path.parent
@@ -518,6 +529,12 @@ def _apply_manifests(
                             workspace, targets, applied, upcoming
                         )
                     )
+            elif preview is not None:
+                results.append(
+                    depsync.write_manifest(
+                        manifest, preview=reviewed[manifest.rel, manifest.kind]
+                    )
+                )
             elif manifest.is_runtime:
                 results.append(depsync.write_manifest(manifest, releases=releases))
             else:
@@ -526,9 +543,9 @@ def _apply_manifests(
 
     projects = _project_roots(Path(canonical_root), manifests)
     batches = _project_batches(manifests, projects, locks, applying=True)
-    results = _run_projects(batches, apply_project)
+    write_order = _run_projects(batches, apply_project)
 
-    # Preserve Git commit and rollback order regardless of when each batch finished.
+    # Keep commit order deterministic across batches.
     uv_order = {workspace: rank for rank, workspace in enumerate(reviewed_uv)}
     ordered = sorted(manifests, key=lambda target: turn(target, uv_order))
     positions = {}
@@ -538,7 +555,7 @@ def _apply_manifests(
             workspace = manifest.workspace or manifest.path.parent
             position = first_uv_position.setdefault(workspace, position)
         positions[manifest.rel] = position
-    results.sort(key=lambda result: positions[result["rel"]])
+    results = sorted(write_order, key=lambda result: positions[result["rel"]])
     commits: list[dict] = []
 
     if req.commit and not (job is not None and job.cancelled):
@@ -568,7 +585,7 @@ def _apply_manifests(
         if commit_error:
             pending = [
                 result
-                for result in results
+                for result in write_order
                 if result["changed"]
                 and not all(path in committed_paths for path in result["changed"])
             ]
@@ -584,8 +601,22 @@ def _apply_manifests(
                 result["bumps"] = []
                 result["error"] = f"{commit_error} (rolled back)"
 
-    listed = {manifest.rel: position for position, manifest in enumerate(manifests)}
-    results.sort(key=lambda result: listed[result["rel"]])
+    # A removed dependency table or invalid runtime pin may disappear from discovery.
+    discovered = {(manifest.rel, manifest.kind) for manifest in manifests}
+    for key in reviewed.keys() - discovered:
+        target = reviewed[key]
+        results.append(
+            {
+                "rel": target["rel"],
+                "kind": target["kind"],
+                "written": 0,
+                "bumps": [],
+                "skipped": [],
+                "error": target["error"]
+                or (depsync.PREVIEW_STALE if target["bumps"] else None),
+            }
+        )
+    results.sort(key=lambda result: result["rel"])
     return ApplyOut(
         results=[
             TargetResultOut(

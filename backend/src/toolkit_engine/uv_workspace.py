@@ -11,8 +11,18 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from glob import escape
 from pathlib import Path
+from urllib.parse import urlsplit
 
 _PROJECT_CONFIG = {"pyproject.toml", "uv.toml", ".python-version", ".python-versions"}
+_DISTRIBUTION_SUFFIXES = (
+    ".whl",
+    ".zip",
+    ".tar",
+    ".tar.gz",
+    ".tar.bz2",
+    ".tar.xz",
+    ".tar.zst",
+)
 # Directories uv does not need to resolve a project, some of them large.
 _SKIP = {
     ".git",
@@ -124,9 +134,29 @@ def _workspace_projects(root: Path) -> set[Path]:
     return projects
 
 
-def _resolution_inputs(root: Path) -> tuple[set[Path], set[Path]]:
-    """Collect workspace members, their local sources, and the shared lock."""
+def _local_indexes(settings: dict, base: Path) -> Iterator[tuple[Path, bool]]:
+    """Yield relative package directories and whether uv reads them as flat indexes."""
+    locations = []
+    for key in ("find-links", "extra-index-url", "index-url"):
+        value = settings.get(key, [])
+        for entry in value if isinstance(value, list) else [value]:
+            locations.append((entry, key == "find-links"))
+    indexes = settings.get("index")
+    if isinstance(indexes, list):
+        for index in indexes:
+            if isinstance(index, dict):
+                locations.append((index.get("url"), index.get("format") == "flat"))
+    for location, flat in locations:
+        if isinstance(location, str) and location and not urlsplit(location).scheme:
+            path = Path(location)
+            if not path.is_absolute() and (directory := base / path).is_dir():
+                yield Path(os.path.normpath(directory)), flat
+
+
+def _resolution_inputs(root: Path) -> tuple[set[Path], set[Path], set[Path]]:
+    """Collect project trees, local index directories, and resolution files."""
     projects: set[Path] = set()
+    indexes: set[Path] = set()
     files = {root / name for name in {*_PROJECT_CONFIG, "uv.lock"}}
     pending = _workspace_projects(root)
     while pending:
@@ -142,7 +172,20 @@ def _resolution_inputs(root: Path) -> tuple[set[Path], set[Path]]:
                     files.add(dependency)
                 elif dependency.is_dir() and dependency not in projects:
                     pending.add(dependency)
-    return projects, {path for path in files if path.is_file()}
+                    owner = find_uv_workspace(dependency)
+                    if owner not in projects and (owner / "pyproject.toml").is_file():
+                        pending.update(_workspace_projects(owner) - projects)
+    if config := _workspace_config(root):
+        path, settings = config
+        for directory, flat in _local_indexes(settings, path.parent):
+            indexes.add(directory)
+            candidates = directory.glob("*" if flat else "**/*")
+            for candidate in candidates:
+                if candidate.name.endswith(_DISTRIBUTION_SUFFIXES) or (
+                    not flat and candidate.suffix in {".html", ".json", ".metadata"}
+                ):
+                    files.add(candidate)
+    return projects, indexes, {path for path in files if path.is_file()}
 
 
 def uv_local_projects(root: Path) -> set[Path]:
@@ -152,17 +195,18 @@ def uv_local_projects(root: Path) -> set[Path]:
     return set()
 
 
-def _inherited_config(root: Path) -> tuple[Path, bytes] | None:
-    """Account for inherited uv settings independently of parent dependencies."""
+def _workspace_config(root: Path) -> tuple[Path, dict] | None:
+    """Find the nearest uv configuration, including inherited resolver settings."""
     for directory in (root, *root.parents):
         settings = directory / "uv.toml"
         if settings.is_file():
-            return (settings, settings.read_bytes()) if directory != root else None
+            with settings.open("rb") as file:
+                return settings, tomllib.load(file)
         manifest = directory / "pyproject.toml"
         if manifest.is_file():
             uv = _uv_settings(manifest)
             if uv is not None:
-                return (manifest, repr(uv).encode()) if directory != root else None
+                return manifest, uv
     return None
 
 
@@ -175,7 +219,7 @@ def uv_workspace_fingerprint(
     text, so a project depending on them still matches its preview.
     """
     root = root.resolve()
-    _, files = _resolution_inputs(root)
+    _, _, files = _resolution_inputs(root)
     previous = {Path(path).resolve(): text for path, text in (applied or {}).items()}
     digest = hashlib.sha256()
     for path in sorted(files):
@@ -189,8 +233,11 @@ def uv_workspace_fingerprint(
         digest.update(os.fsencode(path))
         digest.update(b"\0")
         digest.update(content)
-    if inherited := _inherited_config(root):
-        path, content = inherited
+    if (config := _workspace_config(root)) and config[0].parent != root:
+        path, settings = config
+        content = (
+            path.read_bytes() if path.name == "uv.toml" else repr(settings).encode()
+        )
         digest.update(os.fsencode(path))
         digest.update(b"\0")
         digest.update(hashlib.sha256(content).digest())
@@ -201,7 +248,7 @@ def uv_workspace_fingerprint(
 def stage_uv_workspace(root: Path) -> Iterator[Path]:
     """Copy working files under a temporary parent, preserving relative paths."""
     root = root.resolve()
-    trees, files = _resolution_inputs(root)
+    trees, indexes, files = _resolution_inputs(root)
     files.update(
         path
         for source in trees
@@ -222,11 +269,18 @@ def stage_uv_workspace(root: Path) -> Iterator[Path]:
                 path = here / name
                 if path == stage or _unusable_link(path):
                     skipped.add(name)
+                elif not path.is_dir() and (
+                    not path.is_file()
+                    or (path not in files and not os.access(path, os.R_OK))
+                ):
+                    skipped.add(name)
             return skipped
 
         for source in trees:
             if not any(parent in trees for parent in source.parents):
                 shutil.copytree(source, staged(source), ignore=ignore)
+        for index in indexes:
+            staged(index).mkdir(parents=True, exist_ok=True)
         for path in files:
             target = staged(path)
             if not target.is_file():

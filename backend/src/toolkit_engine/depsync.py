@@ -12,6 +12,7 @@ import subprocess
 import threading
 import tomllib
 from dataclasses import dataclass
+from glob import escape
 from pathlib import Path
 
 import yaml
@@ -134,6 +135,18 @@ def _workspace_match(folder: Path, pattern: str) -> bool:
     )
 
 
+def _workspace_contains(relative: Path, packages: object) -> bool:
+    if not isinstance(packages, list):
+        return False
+    matches = [
+        pattern
+        for pattern in packages
+        if isinstance(pattern, str)
+        and _workspace_match(relative, pattern.removeprefix("!"))
+    ]
+    return bool(matches) and not any(p.startswith("!") for p in matches)
+
+
 def _pnpm_workspace(folder: Path) -> tuple[Path | None, dict]:
     """Find the nearest pnpm workspace and check its package patterns."""
     for root in (folder, *folder.parents):
@@ -148,32 +161,44 @@ def _pnpm_workspace(folder: Path) -> tuple[Path | None, dict]:
             data = {}
         if root == folder:
             return root, data
-        packages = data.get("packages")
-        if isinstance(packages, list):
-            relative = folder.relative_to(root)
-            matches = [
-                pattern
-                for pattern in packages
-                if isinstance(pattern, str)
-                and _workspace_match(relative, pattern.removeprefix("!"))
-            ]
-            if any(not p.startswith("!") for p in matches) and not any(
-                p.startswith("!") for p in matches
-            ):
-                return root, data
+        if _workspace_contains(folder.relative_to(root), data.get("packages")):
+            return root, data
         break
     return None, {}
 
 
-def _js_manifest(path: Path, base: Path) -> Manifest | None:
-    """Use the declared manager first, then the project or workspace lockfile."""
+def _read_package_json(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except OSError, ValueError:
-        return None
-    if not isinstance(data, dict) or not any(
-        isinstance(data.get(t), dict) and data[t] for t in _NPM_TABLES
-    ):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _yarn_or_bun_member(folder: Path, boundary: Path) -> bool:
+    for root in folder.parents:
+        if not root.is_relative_to(boundary):
+            break
+        data = _read_package_json(root / "package.json")
+        packages = data.get("workspaces")
+        if isinstance(packages, dict):  # Yarn also accepts { "packages": [...] }.
+            packages = packages.get("packages")
+        if _workspace_contains(folder.relative_to(root), packages):
+            manager = data.get("packageManager")
+            if isinstance(manager, str) and manager.partition("@")[0] in {
+                "yarn",
+                "bun",
+            }:
+                return True
+            if any((root / name).is_file() for name in _NPM_ALT_LOCKS):
+                return True
+    return False
+
+
+def _js_manifest(path: Path, base: Path, boundary: Path) -> Manifest | None:
+    """Use the declared manager first, then the project or workspace lockfile."""
+    data = _read_package_json(path)
+    if not any(isinstance(data.get(t), dict) and data[t] for t in _NPM_TABLES):
         return None
 
     folder = path.parent
@@ -181,7 +206,7 @@ def _js_manifest(path: Path, base: Path) -> Manifest | None:
     declared = data.get("packageManager")
     manager = declared.partition("@")[0] if isinstance(declared, str) else ""
     npm_lock = (folder / "package-lock.json").is_file()
-    if manager in {"yarn", "bun"}:
+    if manager in {"yarn", "bun"} or _yarn_or_bun_member(folder, boundary):
         return None
     if manager == "npm":
         return Manifest(path, "npm", rel)
@@ -227,6 +252,9 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
     if err:
         return [], err
     base = base.resolve()  # git reports realpaths; a symlinked root must still match
+    boundary = next(
+        (p for p in (base, *base.parents) if (p / ".git").exists()), Path(base.anchor)
+    )
     found: list[Manifest] = []
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = [
@@ -238,7 +266,7 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
             workspace = find_uv_workspace(here)
             found.append(Manifest(p, "uv", str(p.relative_to(base)), workspace))
         if "package.json" in filenames:
-            manifest = _js_manifest(here / "package.json", base)
+            manifest = _js_manifest(here / "package.json", base, boundary)
             if manifest is not None:
                 found.append(manifest)
         for name, kind in _RUNTIME_FILES.items():
@@ -542,7 +570,7 @@ def _section_header(stripped: str) -> str | None:
 def apply_uv_bumps(pyproject_path: Path, bumps: list[Bump]) -> None:
     """Rewrite the lagging floors in place, byte-for-byte except the quoted specs."""
     replacements = {b.raw: b.raw_new for b in bumps}  # dedup: same req, two tables
-    lines = pyproject_path.read_text(encoding="utf-8").split("\n")
+    lines = pyproject_path.read_text(encoding="utf-8", newline="").split("\n")
     section: str | None = None
     seen: set[str] = set()
     for i, line in enumerate(lines):
@@ -565,7 +593,7 @@ def apply_uv_bumps(pyproject_path: Path, bumps: list[Bump]) -> None:
         raise ValueError(
             f"could not locate {', '.join(sorted(missing))} in {pyproject_path.name}"
         )
-    pyproject_path.write_text("\n".join(lines), encoding="utf-8")
+    pyproject_path.write_text("\n".join(lines), encoding="utf-8", newline="")
 
 
 # --- npm (package.json + package-lock.json) ---
@@ -580,7 +608,7 @@ _PNPM_VERSION = re.compile(_JS_VERSION)
 
 
 def run_npm_upgrade(folder, on_message=None, is_cancelled=None) -> tuple[bool, str]:
-    """Resolve package-lock.json only: npm outdated reads the registry, not the tree."""
+    """Refresh package-lock.json without installing node_modules."""
     npm = shutil.which("npm")
     if npm is None:
         return False, "❌ npm is not installed or not on PATH."
@@ -619,46 +647,50 @@ def npm_outdated(folder: str) -> tuple[dict, str | None]:
     return parsed, None
 
 
-def npm_installed(folder: str) -> dict[str, str]:
-    """Direct-dependency name → installed version, read from package-lock.json."""
-    lock = _lock_path(folder, "package-lock.json")
-    if not lock.is_file():
-        return {}
-    try:
-        data = json.loads(lock.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
-        return {}
-    out: dict[str, str] = {}
-    # lockfile v2/v3: `packages` keyed by "node_modules/<name>".
-    for key, info in data.get("packages", {}).items():
-        if not key.startswith("node_modules/"):
-            continue
-        name = key[len("node_modules/") :]
-        if "/node_modules/" in name:  # nested (transitive) copy — skip
-            continue
-        version = info.get("version") if isinstance(info, dict) else None
-        if version:
-            out[name] = version
-    # lockfile v1 fallback: top-level `dependencies`.
-    for name, info in data.get("dependencies", {}).items():
-        version = info.get("version") if isinstance(info, dict) else None
-        if version and name not in out:
-            out[name] = version
-    return out
+def _npm_registry_version(folder: str, name: str) -> str:
+    """Ask the project's configured registry for the package's latest dist-tag."""
+    proc = subprocess.run(
+        ["npm", "view", "--json", "--", f"{name}@latest", "version"],
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        timeout=_LOCK_TIMEOUT,
+    )
+    if proc.returncode:
+        raise ValueError(_tail(proc.stderr or proc.stdout) or f"exit {proc.returncode}")
+    version = json.loads(proc.stdout)
+    if not isinstance(version, str) or not re.fullmatch(_JS_VERSION, version):
+        raise ValueError("expected a version from the registry")
+    return version
 
 
 def npm_latest(folder: str) -> tuple[dict[str, str], str | None]:
-    """name → latest version: ``npm outdated`` merged over the installed versions."""
+    """Resolve upgradeable declarations even when npm outdated omits a package."""
     outdated, err = npm_outdated(folder)
     if err:
         return {}, err
-    latest = npm_installed(folder)
+    latest = {}
     for name, info in outdated.items():
         if isinstance(info, list):  # npm workspaces can nest a list
             info = info[0] if info else {}
         value = info.get("latest") if isinstance(info, dict) else None
-        if value:
-            latest[name] = value  # outdated's latest wins over the in-range one
+        if isinstance(value, str) and re.fullmatch(_JS_VERSION, value):
+            latest[name] = value
+    manifest = _read_package_json(Path(folder) / "package.json")
+    for table in _NPM_TABLES:
+        deps = manifest.get(table)
+        if not isinstance(deps, dict):
+            continue
+        for name, declared in deps.items():
+            if name in latest or not isinstance(declared, str):
+                continue
+            if not _NPM_RANGE.fullmatch(declared.strip()):
+                continue
+            try:
+                latest[name] = _npm_registry_version(folder, name)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                return {}, f"❌ npm view failed for {name}: {exc}"
     return latest, None
 
 
@@ -805,6 +837,9 @@ def _npm_bump(table: str, name: str, declared, latest: str) -> Bump | None:
     if match is None:
         return None  # complex range / dist-tag / url / workspace — leave alone
     operator, current = match.group(1) or "", match.group(2)
+    # A hyphen in build metadata does not mark a prerelease.
+    if "-" in latest.partition("+")[0] and "-" not in current.partition("+")[0]:
+        return None
     if _semver_release(latest) <= _semver_release(current):
         return None
     old = declared.strip()
@@ -840,41 +875,41 @@ def compute_npm_bumps(package_json_path: Path, latest: dict[str, str]) -> list[B
     return bumps
 
 
-def _table_span(text: str, table: str) -> tuple[int, int] | None:
-    """The body of the ``"table": { … }`` object, so no other table is rewritten."""
-    opening = re.search(r'"' + re.escape(table) + r'"\s*:\s*\{', text)
-    if opening is None:
-        return None
-    depth = 1
-    for token in re.finditer(r'"(?:[^"\\]|\\.)*"|[{}]', text[opening.end() :]):
-        depth += {"{": 1, "}": -1}.get(token.group(), 0)
-        if depth == 0:
-            return opening.end(), opening.end() + token.start()
-    return None
+_JSON_FIELD = re.compile(r'\s*[{,]\s*("(?:[^"\\]|\\.)*")\s*:\s*')
+
+
+def _json_value_spans(text: str, offset: int) -> dict[str, tuple[int, int]]:
+    """Locate the immediate members of one JSON object without reformatting it."""
+    spans = {}
+    decoder = json.JSONDecoder()
+    while field := _JSON_FIELD.match(text, offset):
+        start = field.end()
+        _, offset = decoder.raw_decode(text, start)
+        spans[json.loads(field[1])] = start, offset
+    return spans
 
 
 def apply_npm_bumps(package_json_path: Path, bumps: list[Bump]) -> None:
     """Rewrite each `"name": "range"` value in place, tolerant of JSON spacing."""
-    text = package_json_path.read_text(encoding="utf-8")
+    text = package_json_path.read_text(encoding="utf-8", newline="")
+    tables = _json_value_spans(text, 0)
+    entries = {
+        (table, name): span
+        for table in {b.table for b in bumps} & tables.keys()
+        for name, span in _json_value_spans(text, tables[table][0]).items()
+    }
+    edits = []
     for bump in bumps:
-        pattern = re.compile(
-            r'("' + re.escape(bump.name) + r'"\s*:\s*)"' + re.escape(bump.old) + r'"'
-        )
-        span, n = _table_span(text, bump.table), 0
-        if span is not None:
-            start, end = span
-            body, n = pattern.subn(
-                lambda m, new=bump.new: m.group(1) + f'"{new}"',
-                text[start:end],
-                count=1,
-            )
-            text = text[:start] + body + text[end:]
-        if n == 0:
+        span = entries.get((bump.table, bump.name))
+        if span is None or json.loads(text[slice(*span)]) != bump.old:
             raise ValueError(
                 f'could not locate "{bump.name}": "{bump.old}" '
                 f"in {package_json_path.name}"
             )
-    package_json_path.write_text(text, encoding="utf-8")
+        edits.append((*span, bump.new))
+    for start, end, version in sorted(edits, reverse=True):
+        text = text[:start] + json.dumps(version) + text[end:]
+    package_json_path.write_text(text, encoding="utf-8", newline="")
 
 
 # --- git ---
@@ -899,14 +934,28 @@ def commit_paths(
     repo_root: str, message: str, paths: list[Path]
 ) -> tuple[str | None, list[str], str | None]:
     """Commit exactly ``paths``, together, in one commit. (sha, rels, error)."""
+    repo = Path(repo_root)
     candidates: list[str] = []
     for path in paths:
         if not path.is_file():
             continue
-        try:
-            candidates.append(str(path.relative_to(repo_root)))
-        except ValueError:
-            continue  # outside this repo
+        path = path.parent.resolve() / path.name
+        parent = next((p for p in path.parents if p.samefile(repo)), None)
+        if parent is None:
+            continue
+        relative = path.relative_to(parent)
+        # Read the directory entries: Git pathspecs need the on-disk spelling.
+        matches = repo.glob(escape(str(relative)), case_sensitive=False)
+        alias = None
+        for match in matches:
+            name = match.relative_to(repo)
+            if name.parts == relative.parts:
+                alias = name
+                break
+            if match.is_file() and match.samefile(path):
+                alias = name
+        if alias is not None:
+            candidates.append(str(alias))
 
     nothing = "❌ Nothing to commit — the manifests and lockfiles are unchanged."
     if not candidates:
@@ -974,8 +1023,15 @@ def commit_paths(
 # --- Runtime pins ---
 
 
+def _toml_table(data: dict, key: str) -> dict:
+    table = data.get(key, {})
+    if not isinstance(table, dict):
+        raise ValueError(f"Expected {key} to be a TOML table.")
+    return table
+
+
 def _requires_python(data: dict) -> str:
-    return data.get("project", {}).get("requires-python", "")
+    return _toml_table(data, "project").get("requires-python", "")
 
 
 def _python_requirement(folder: Path) -> SpecifierSet:
@@ -987,7 +1043,7 @@ def _python_requirement(folder: Path) -> SpecifierSet:
         data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
         if nearest is None:
             nearest = _requires_python(data)
-        if "workspace" not in data.get("tool", {}).get("uv", {}):
+        if "workspace" not in _toml_table(_toml_table(data, "tool"), "uv"):
             continue
         # uv combines the Python requirements of all workspace members.
         proc = subprocess.run(
@@ -1081,6 +1137,7 @@ def _runtime_bump(
 _LOCKS = {"uv": "uv.lock", "npm": "package-lock.json"}
 _NPM_RETRY_ROUNDS = 3
 UV_PREVIEW_STALE = "The uv project changed since the preview. Scan again."
+PREVIEW_STALE = "The target changed since the preview. Scan again."
 
 
 @dataclass(frozen=True)
@@ -1181,7 +1238,7 @@ def _npm_write_with_retry(
     remaining = list(bumps)
     skipped: list[dict] = []
     for _ in range(_NPM_RETRY_ROUNDS):
-        package_json_path.write_text(original, encoding="utf-8")
+        package_json_path.write_text(original, encoding="utf-8", newline="")
         if not remaining:
             return [], skipped, None
         apply_npm_bumps(package_json_path, remaining)
@@ -1318,16 +1375,38 @@ def write_reviewed_uv_workspace(
 
 
 def write_manifest(
-    manifest: Manifest, *, releases: RuntimeReleases | None = None
+    manifest: Manifest,
+    *,
+    releases: RuntimeReleases | None = None,
+    preview: dict | None = None,
 ) -> dict:
     """Write one manifest and refresh its lockfile if needed, without committing."""
     result = _write_result(manifest)
+    if preview is not None and (preview["error"] or not preview["bumps"]):
+        result["error"] = preview["error"]
+        return result
     originals: dict[str, str | None] = {}
     try:
         if manifest.is_runtime:
-            bump, result["error"] = _runtime_bump(
-                manifest, releases or RuntimeReleases()
-            )
+            if preview is None:
+                bump, result["error"] = _runtime_bump(
+                    manifest, releases or RuntimeReleases()
+                )
+            else:
+                (change,) = preview["bumps"]
+                path = manifest.path
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError(PREVIEW_STALE)
+                original = path.read_text(encoding="utf-8", newline="")
+                span = _pin_span(original, manifest.kind)
+                if span is None or original[slice(*span)] != change["old"]:
+                    raise ValueError(PREVIEW_STALE)
+                start, end = span
+                bump = Bump(
+                    **change,
+                    raw=original,
+                    raw_new=original[:start] + change["new"] + original[end:],
+                )
             if bump is not None:
                 path = manifest.path
                 if (
@@ -1347,7 +1426,7 @@ def write_manifest(
                     originals=originals,
                 )
             return result
-        return _write_manifest(manifest, result, originals)
+        return _write_manifest(manifest, result, originals, preview)
     except Exception as exc:  # noqa: BLE001 — one bad manifest fails on its own
         with contextlib.suppress(OSError):  # a rollback that cannot write is moot here
             restore(originals)
@@ -1355,14 +1434,29 @@ def write_manifest(
         return result
 
 
-def _write_manifest(manifest: Manifest, result: dict, originals: dict) -> dict:
+def _write_manifest(
+    manifest: Manifest, result: dict, originals: dict, preview: dict | None
+) -> dict:
     folder = str(manifest.path.parent)
+    original = None
     if manifest.kind == "uv":
         resolved, err = resolved_versions(folder)
         if err:
             result["error"] = err
             return result
         bumps = compute_uv_bumps(manifest.path, resolved)
+    elif preview is not None:
+        original = manifest.path.read_text(encoding="utf-8", newline="")
+        data = json.loads(original)
+        bumps = []
+        for change in preview["bumps"]:
+            entries = data.get(change["table"]) if isinstance(data, dict) else None
+            if (
+                not isinstance(entries, dict)
+                or entries.get(change["name"]) != change["old"]
+            ):
+                raise ValueError(PREVIEW_STALE)
+            bumps.append(Bump(**change, raw=change["old"], raw_new=change["new"]))
     else:
         latest, err = _js_latest(manifest)
         if err:
@@ -1379,8 +1473,12 @@ def _write_manifest(manifest: Manifest, result: dict, originals: dict) -> dict:
     )
     originals.update(
         {
-            str(manifest.path): manifest.path.read_text(encoding="utf-8"),
-            str(lock): lock.read_text(encoding="utf-8") if lock.is_file() else None,
+            str(manifest.path): original
+            if original is not None
+            else manifest.path.read_text(encoding="utf-8", newline=""),
+            str(lock): lock.read_text(encoding="utf-8", newline="")
+            if lock.is_file()
+            else None,
         }
     )
 

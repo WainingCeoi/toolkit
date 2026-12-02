@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -180,6 +181,32 @@ def test_find_manifests_selects_pnpm_without_selecting_yarn_or_bun(tmp_path):
         "p1/package.json": "npm",
         "pinned/package.json": "pnpm",
     }
+
+
+@requires_git
+def test_member_scan_respects_yarn_and_bun_workspace_ownership(tmp_path):
+    _npm_project(tmp_path, '{"packageManager":"yarn@4.0.0","workspaces":["**"]}')
+    for name, config in (
+        (
+            "yarn",
+            '{"packageManager":"yarn@4.0.0","workspaces":{"packages":["pkgs/*"]}}',
+        ),
+        ("bun", '{"workspaces":["pkgs/*"]}'),
+        ("npm", '{"workspaces":["pkgs/*"]}'),
+    ):
+        repo = _init_git(_npm_project(tmp_path / name, config))
+        if name == "bun":
+            (repo / "bun.lock").touch()
+        member = _npm_project(repo / "pkgs" / "a")
+        independent = _npm_project(repo / "other")
+
+        for folder, expected in (
+            (member, ["npm"] if name == "npm" else []),
+            (independent, ["npm"]),
+        ):
+            manifests, error = depsync.find_manifests(str(folder))
+            assert error is None
+            assert [m.kind for m in manifests] == expected
 
 
 def test_find_manifests_rejects_empty_and_relative(tmp_path):
@@ -364,7 +391,48 @@ def test_npm_outdated_keeps_a_package_actually_named_error(tmp_path, monkeypatch
     assert err is None and outdated["error"]["latest"] == "1.2.0"
 
 
+def test_npm_scan_checks_omitted_workspace_dependencies(tmp_path, monkeypatch):
+    _npm_project(tmp_path, '{"workspaces":["packages/*"]}')
+    member = _npm_project(
+        tmp_path / "packages" / "app",
+        '{"devDependencies":{"@scope/dev":"^1.0.0"},"dependencies":{"local":"file:.."}}',
+    )
+    manifest = depsync.Manifest(
+        member / "package.json", "npm", "packages/app/package.json"
+    )
+    monkeypatch.setattr(depsync, "run_npm_upgrade", lambda *_: (True, "ok"))
+    monkeypatch.setattr(depsync.shutil, "which", lambda _: "npm")
+    version = '"2.0.0"'
+    run = subprocess.run
+
+    def npm(cmd, **kwargs):
+        if cmd[0] != "npm":
+            return run(cmd, **kwargs)
+        if cmd[1] == "outdated":
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+        assert Path(kwargs["cwd"]) == member
+        assert cmd[1] == "view" and "@scope/dev@latest" in cmd
+        return subprocess.CompletedProcess(cmd, 0, version, "")
+
+    monkeypatch.setattr(depsync.subprocess, "run", npm)
+    scan = depsync.scan_manifest(manifest)
+    assert scan["error"] is None
+    assert [(b["table"], b["name"], b["new"]) for b in scan["bumps"]] == [
+        ("devDependencies", "@scope/dev", "^2.0.0")
+    ]
+    version = "invalid registry output"
+    scan = depsync.scan_manifest(manifest)
+    assert scan["bumps"] == [] and "@scope/dev" in scan["error"]
+
+
 # --- npm: bump rules ---
+
+
+def test_npm_stable_declarations_skip_prereleases():
+    for stable in ("^1.2.3", "^1.2.3+linux-x64"):
+        assert depsync._npm_bump("dependencies", "x", stable, "1.2.4-rc.1") is None
+    bump = depsync._npm_bump("dependencies", "x", "^1.2.3-rc.1", "1.2.4-rc.1")
+    assert bump is not None and bump.new == "^1.2.4-rc.1"
 
 
 def test_npm_bumps_to_latest_preserving_operator(tmp_path):
@@ -564,6 +632,28 @@ def test_write_manifest_uv_writes_without_committing(tmp_path, monkeypatch):
     assert '"fastapi>=0.115.0"' in (root / "pyproject.toml").read_text(encoding="utf-8")
     assert [p.name for p in result["changed"]] == ["pyproject.toml", "uv.lock"]
     assert "# relocked" in (root / "uv.lock").read_text(encoding="utf-8")
+
+
+def test_apply_and_rollback_preserve_crlf_bytes(tmp_path, monkeypatch):
+    _fake_locks(monkeypatch)
+    uv = _uv_project(tmp_path, '[project]\r\ndependencies = ["fastapi>=0.100.0"]\r\n')
+    npm = _npm_project(tmp_path, '{\r\n  "dependencies": {"react": "^18.2.0"}\r\n}')
+    for kind, path, lock, old, new in (
+        ("uv", uv / "pyproject.toml", "uv.lock", b"0.100.0", b"0.115.0"),
+        ("npm", npm / "package.json", "package-lock.json", b"18.2.0", b"19.1.0"),
+    ):
+        lockfile = tmp_path / lock
+        lock_bytes = (
+            SAMPLE_LOCK.replace("\n", "\r\n").encode() if kind == "uv" else b"{\r\n}"
+        )
+        lockfile.write_bytes(lock_bytes)
+        original = path.read_bytes()
+        result = depsync.write_manifest(depsync.Manifest(path, kind, path.name))
+        assert result["written"] == 1, result["error"]
+        assert path.read_bytes() == original.replace(old, new)
+        depsync.restore(result["originals"])
+        assert path.read_bytes() == original
+        assert lockfile.read_bytes() == lock_bytes
 
 
 def test_write_manifest_uv_relocks_after_writing_not_before(tmp_path, monkeypatch):
@@ -790,11 +880,10 @@ def test_projects_overlap_with_backend_before_frontend(
         frontends.add(name)
         return True, "Resolved"
 
-    def frontend_latest(folder):
-        frontend(folder)
+    def frontend_refresh(folder):
         backend_manifest = Path(folder).parent / "backend" / "pyproject.toml"
         assert "fastapi>=0.115.0" in backend_manifest.read_text(encoding="utf-8")
-        return LATEST, None
+        return frontend(folder)
 
     folder = {"folder": str(tmp_path)}
     if operation == "scan":
@@ -812,7 +901,7 @@ def test_projects_overlap_with_backend_before_frontend(
 
     if operation == "apply":
         monkeypatch.setattr(depsync, "uv_lock_refresh", backend)
-        monkeypatch.setattr(depsync, "npm_latest", frontend_latest)
+        monkeypatch.setattr(depsync, "npm_lock_refresh", frontend_refresh)
         response = client.post(
             "/api/deps/apply", json={**folder, "commit": False, "scan_job_id": job_id}
         )
@@ -820,6 +909,54 @@ def test_projects_overlap_with_backend_before_frontend(
         body = response.json()
         assert body["written_total"] == 16, body
     assert frontends == set(completed)
+
+
+def test_apply_uses_reviewed_versions_and_rejects_edited_targets(
+    client, tmp_path, monkeypatch
+):
+    package = (
+        '{"config":{"dependencies":{"x":"^1.0.0"}}, "dependencies":{"x":"^VERSION"}}'
+    )
+    npm, pnpm = [
+        _npm_project(tmp_path / kind, package.replace("VERSION", "1.0.0"))
+        / "package.json"
+        for kind in ("npm", "pnpm")
+    ]
+    pnpm.with_name("pnpm-lock.yaml").touch()
+    pin = tmp_path / ".node-version"
+    pin.write_bytes(b"v22.1.0\r\n")
+    _fake_syncs(monkeypatch)
+    for command in ("run_pnpm_upgrade", "npm_lock_refresh", "pnpm_lock_refresh"):
+        monkeypatch.setattr(depsync, command, lambda *_: (True, "ok"))
+    latest = {"x": "1.1.0"}
+    for lookup in ("npm_latest", "pnpm_latest"):
+        monkeypatch.setattr(depsync, lookup, lambda _: (latest, None))
+    monkeypatch.setattr(depsync.RuntimeReleases, "node", (["22.1.1"], None))
+    folder = {"folder": str(tmp_path)}
+    scan = client.post("/api/deps/scan", json=folder).json()["job_id"]
+    snapshot = _wait(client, scan)
+    assert snapshot["state"] == "done", snapshot
+    assert snapshot["result"]["total_bumps"] == 3
+    apply = {**folder, "scan_job_id": scan, "commit": False}
+
+    latest["x"] = "2.0.0"
+    monkeypatch.setattr(depsync.RuntimeReleases, "node", (["22.1.2"], None))
+    result = client.post("/api/deps/apply", json=apply).json()
+    assert result["written_total"] == 3, result
+    assert npm.read_text() == pnpm.read_text() == package.replace("VERSION", "1.1.0")
+    assert pin.read_bytes() == b"v22.1.1\r\n"
+
+    edits = {
+        npm: package.replace("VERSION", "1.0.2").encode(),
+        pnpm: b"{}",
+        pin: b"lts/*\n",
+    }
+    for path, content in edits.items():
+        path.write_bytes(content)
+    stale = client.post("/api/deps/apply", json=apply).json()
+    assert stale["written_total"] == 0 and len(stale["results"]) == 3
+    assert all("Scan again" in t["error"] for t in stale["results"])
+    assert {path: path.read_bytes() for path in edits} == edits
 
 
 def test_apply_serializes_projects_sharing_a_pnpm_lock(client, tmp_path, monkeypatch):
@@ -853,6 +990,26 @@ def test_apply_serializes_projects_sharing_a_pnpm_lock(client, tmp_path, monkeyp
     assert response.status_code == 200
     assert response.json()["written_total"] == 2, response.json()
     assert lock.read_text(encoding="utf-8") == "alpha\nbeta\n"
+
+
+def test_scan_keeps_other_runtime_pins_when_project_settings_are_malformed(
+    client, tmp_path, monkeypatch
+):
+    for name in ("bad", "good"):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / ".python-version").write_text("3.14.0")
+    (tmp_path / "bad/pyproject.toml").write_text('project = "oops"\n[tool.poetry]\n')
+    monkeypatch.setattr(
+        depsync.RuntimeReleases, "python", lambda *_: (["3.14.1"], None)
+    )
+
+    scan = client.post("/api/deps/scan", json={"folder": str(tmp_path)})
+    snapshot = _wait(client, scan.json()["job_id"])
+    assert snapshot["state"] == "done", snapshot["error"]
+    targets = {t["rel"]: t for t in snapshot["result"]["targets"]}
+    assert "Could not read runtime settings" in targets["bad/.python-version"]["error"]
+    assert [b["new"] for b in targets["good/.python-version"]["bumps"]] == ["3.14.1"]
 
 
 def test_runtime_updates_only_choose_compatible_stable_patches(
@@ -1024,6 +1181,53 @@ def test_uv_scan_preserves_working_lock_until_confirmed_apply(
     assert lock.read_bytes() == updated_lock
 
 
+def test_uv_preview_stages_external_workspace_members_and_wheels(tmp_path):
+    app = _uv_project(
+        tmp_path / "app",
+        SAMPLE_PYPROJECT + '\n[tool.uv]\nfind-links = ["../wheels"]\n'
+        '[tool.uv.sources]\ncore = { path = "../mono/packages/core" }\n',
+    )
+    mono = _uv_project(
+        tmp_path / "mono", '[tool.uv.workspace]\nmembers = ["packages/*"]'
+    )
+    core = _uv_project(
+        mono / "packages/core",
+        SAMPLE_PYPROJECT + "\n[tool.uv.sources]\nutils = { workspace = true }\n",
+    )
+    utils = _uv_project(mono / "packages/utils")
+    wheel = tmp_path / "wheels" / "example-1.2-py3-none-any.whl"
+    wheel.parent.mkdir()
+    wheel.write_bytes(b"local distribution")
+
+    with depsync.stage_uv_workspace(app) as staged:
+        for path in [p / "pyproject.toml" for p in (mono, core, utils)] + [wheel]:
+            assert (staged.parent / path.relative_to(tmp_path)).read_bytes() == (
+                path.read_bytes()
+            )
+    before = depsync.uv_workspace_fingerprint(app)
+    (utils / "pyproject.toml").write_text(SAMPLE_PYPROJECT.replace("0.1.0", "0.2.0"))
+    assert depsync.uv_workspace_fingerprint(app) != before
+
+
+def test_uv_scan_ignores_unreadable_unrelated_files_and_fifos(tmp_path, monkeypatch):
+    root = _uv_project(tmp_path, '[project]\ndependencies = ["fastapi>=0.100.0"]\n')
+    os.mkfifo(root / "pipe")
+    private = root / "private"
+    private.touch()
+    private.chmod(0)
+    monkeypatch.setattr(depsync, "run_uv_upgrade", lambda *_: (True, "Resolved"))
+
+    target = depsync.Manifest(root / "pyproject.toml", "uv", "pyproject.toml")
+    result = depsync.scan_manifest(target)
+    assert result["error"] is None
+    assert [(b["name"], b["new"]) for b in result["bumps"]] == [
+        ("fastapi", ">=0.115.0")
+    ]
+    if not os.access(private, os.R_OK):
+        (root / "uv.lock").chmod(0)
+        assert "Permission denied" in depsync.scan_manifest(target)["error"]
+
+
 @pytest.mark.parametrize(
     "dependent, mutual, floor",
     [
@@ -1170,6 +1374,34 @@ def test_apply_commits_the_relocked_uv_lock(client, tmp_path, monkeypatch):
 
 
 @requires_git
+def test_apply_commits_through_differently_cased_directories(
+    client, tmp_path, monkeypatch
+):
+    repo = tmp_path / "CaseRepo"
+    folder = repo / "AppDir"
+    folder.mkdir(parents=True)
+    alias = tmp_path / "caserepo" / "appdir"
+    if not alias.is_dir():
+        pytest.skip("Case-sensitive filesystem")
+    pin = folder / ".node-version"
+    pin.write_text("22.1.0\n")
+    _init_git(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "init")
+    monkeypatch.setattr(depsync.RuntimeReleases, "node", (["22.1.1"], None))
+
+    scan = client.post("/api/deps/scan", json={"folder": str(alias)}).json()["job_id"]
+    assert _wait(client, scan)["state"] == "done"
+    result = client.post(
+        "/api/deps/apply",
+        json={"folder": str(alias), "scan_job_id": scan, "commit": True},
+    ).json()
+    assert result["written_total"] == 1, result
+    assert result["commits"][0]["files"] == ["AppDir/.node-version"]
+    assert _git(repo, "show", "HEAD:AppDir/.node-version").stdout == "22.1.1\n"
+
+
+@requires_git
 def test_apply_commits_through_a_symlinked_folder(client, tmp_path, monkeypatch):
     repo = _committed_monorepo(tmp_path / "repo")
     link = tmp_path / "link"
@@ -1254,6 +1486,43 @@ def test_apply_rolls_a_shared_workspace_lock_back_to_its_first_snapshot(
     assert all("rolled back" in t["error"] for t in body["results"])
     assert (repo / "uv.lock").read_text(encoding="utf-8") == original_lock
     assert _git(repo, "status", "--porcelain").stdout == ""
+
+
+@requires_git
+def test_rejected_npm_workspace_commit_restores_its_original_lock(
+    client, tmp_path, monkeypatch
+):
+    _init_repo(tmp_path / "a")
+    repo = _npm_project(
+        tmp_path / "b",
+        '{"workspaces":["packages/*"],"dependencies":{"react":"^1.0.0"}}',
+    )
+    _npm_project(repo / "packages" / "app")
+    lock = repo / "package-lock.json"
+    original = b'{"lockfileVersion":3}\r\n'
+    lock.write_bytes(original)
+    _init_repo(repo)
+    hook = repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    hook.chmod(0o755)
+    _fake_syncs(monkeypatch)
+    _fake_locks(monkeypatch)
+
+    def relock(folder):
+        lock.write_text(f'{{"writer":"{Path(folder).name}"}}', encoding="utf-8")
+        return True, "ok"
+
+    monkeypatch.setattr(depsync, "npm_lock_refresh", relock)
+    folder = {"folder": str(tmp_path)}
+    job_id = client.post("/api/deps/scan", json=folder).json()["job_id"]
+    assert _wait(client, job_id)["state"] == "done"
+    result = client.post(
+        "/api/deps/apply", json={**folder, "scan_job_id": job_id, "commit": True}
+    ).json()
+    assert len(result["commits"]) == 1
+    npm = [t for t in result["results"] if t["kind"] == "npm"]
+    assert len(npm) == 2 and all("rolled back" in t["error"] for t in npm)
+    assert lock.read_bytes() == original
 
 
 @requires_git

@@ -142,6 +142,24 @@ async def test_atomic_download(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_wrong_media_type_cannot_be_saved_as_qr_png(tmp_path):
+    dest = tmp_path / "qr.png"
+    endpoint = "/subs/example/qr.png"
+    api = adapter(lambda _: httpx.Response(200, text="Wrong service"))
+    try:
+        with pytest.raises(ToolError, match="Expected image/png"):
+            await api.download(endpoint, str(dest))
+        assert not dest.exists()
+
+        dest.write_bytes(b"original")
+        with pytest.raises(ToolError, match="Expected image/png"):
+            await api.download(endpoint, str(dest), overwrite=True)
+        assert dest.read_bytes() == b"original"
+    finally:
+        await api.close()
+
+
+@pytest.mark.anyio
 async def test_size_limits_and_failed_download_keep_original(tmp_path):
     source = tmp_path / "input"
     source.write_bytes(b"123456")
