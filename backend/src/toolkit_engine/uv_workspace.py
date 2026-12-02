@@ -6,11 +6,12 @@ import errno
 import hashlib
 import os
 import shutil
+import stat
 import tempfile
 import tomllib
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
-from glob import escape
+from glob import escape, has_magic
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -132,6 +133,26 @@ def _workspace_projects(root: Path) -> set[Path]:
     for pattern in members:
         absolute = Path(os.path.normpath(root / pattern))
         base = root if absolute.is_relative_to(root) else Path(absolute.anchor)
+        if base != root:
+            common = Path(os.path.commonpath((root, absolute)))
+            relative = absolute.relative_to(common)
+            if has_magic(str(relative)):
+                # Path.glob suppresses permission errors. Staging never walks
+                # the parent of external members, so check the glob root here.
+                base = common
+                for part in relative.parts:
+                    if has_magic(part):
+                        break
+                    base /= part
+                try:
+                    if not stat.S_ISDIR(base.stat().st_mode):
+                        continue
+                except FileNotFoundError, NotADirectoryError:
+                    continue
+                if not os.access(base, os.R_OK | os.X_OK):
+                    raise PermissionError(
+                        errno.EACCES, os.strerror(errno.EACCES), str(base)
+                    )
         for member in base.glob(absolute.relative_to(base).as_posix()):
             if (member / "pyproject.toml").is_file() and not _matches(
                 member, root, exclude
@@ -327,7 +348,7 @@ def stage_uv_workspace(root: Path) -> Iterator[Path]:
                         path, trees
                     ):
                         raise PermissionError(
-                            errno.EACCES, os.strerror(errno.EACCES), path
+                            errno.EACCES, os.strerror(errno.EACCES), str(path)
                         )
                     skipped.add(name)
                 elif not path.is_file() or (

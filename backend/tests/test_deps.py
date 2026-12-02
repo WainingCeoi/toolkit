@@ -1178,3 +1178,24 @@ def test_scan_and_apply_refuse_to_run_on_the_same_folder(client, tmp_path, monke
         snap = wait_for_job(client, started.json()["job_id"])
         assert snap["state"] == "failed" and "already running" in snap["error"], snap
     assert [path.read_bytes() for path in paths] == originals
+
+
+def test_uv_scan_reports_unreadable_external_workspace_members(tmp_path, monkeypatch):
+    root = _uv_project(
+        tmp_path / "app",
+        SAMPLE_PYPROJECT + '\n[tool.uv.workspace]\nmembers = ["../shared/*"]\n',
+    )
+    shared = tmp_path / "shared"
+    _uv_project(shared / "member")
+    target = depsync.Manifest(root / "pyproject.toml", "uv", "pyproject.toml")
+    monkeypatch.setattr(depsync, "run_uv_upgrade", lambda *_: (True, "Resolved"))
+    mode = shared.stat().st_mode
+    try:
+        shared.chmod(0o100)
+        if os.access(shared, os.R_OK | os.X_OK):
+            pytest.skip("test requires an unreadable directory")
+        result = depsync.scan_manifest(target)
+        assert result["error"] is not None
+        assert f"Permission denied: '{shared}'" in result["error"]
+    finally:
+        shared.chmod(mode)
