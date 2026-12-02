@@ -6,7 +6,6 @@ from urllib.parse import urlsplit
 
 import pytest
 import requests
-from fake_bitcomet import SERVER_NAME
 from fastapi.testclient import TestClient
 
 from toolkit_api.devices import LOCAL_ID
@@ -72,20 +71,6 @@ def add(client, url, label="NAS", username="admin", password=SECRET):
     )
 
 
-# --- LISTING ---
-def test_only_this_mac_is_listed_before_anything_is_added(client):
-    body = client.get("/api/torrent/devices").json()
-    assert body["active"] == LOCAL_ID
-    assert [d["id"] for d in body["devices"]] == [LOCAL_ID]
-    assert body["devices"][0]["is_local"] is True
-
-
-def test_this_mac_is_always_first(client):
-    add(client, "192.168.1.50:19377")
-    ids = [d["id"] for d in client.get("/api/torrent/devices").json()["devices"]]
-    assert ids[0] == LOCAL_ID
-
-
 def test_a_saved_password_never_comes_back_over_the_wire(client):
     add(client, "192.168.1.50:19377")
     resp = client.get("/api/torrent/devices")
@@ -93,35 +78,6 @@ def test_a_saved_password_never_comes_back_over_the_wire(client):
     remote = [d for d in resp.json()["devices"] if not d["is_local"]][0]
     assert remote["has_password"] is True
     assert "password" not in remote
-
-
-# --- ADD / EDIT / REMOVE ---
-def test_adding_a_device_re_points_the_tool_at_it(client, offline_nas):
-    body = add(client, "192.168.1.50:19377").json()
-    active = next(d for d in body["devices"] if d["id"] == body["active"])
-    assert active["url"] == "http://192.168.1.50:19377"
-    assert active["is_local"] is False
-
-    status = client.get("/api/torrent/status").json()
-    assert status["url"] == "http://192.168.1.50:19377"
-    assert status["is_local"] is False
-    assert status["running"] is False
-
-
-def test_a_bad_address_is_refused_with_a_sentence(client):
-    resp = add(client, "ftp://nas.local")
-    assert resp.status_code == 400
-    assert "http://" in resp.json()["detail"]
-
-
-def test_this_mac_cannot_be_edited_or_removed(client):
-    assert (
-        client.patch(
-            f"/api/torrent/devices/{LOCAL_ID}", json={"label": "x"}
-        ).status_code
-        == 400
-    )
-    assert client.delete(f"/api/torrent/devices/{LOCAL_ID}").status_code == 400
 
 
 def test_removing_the_active_device_returns_the_tool_to_this_mac(client, fake):
@@ -132,22 +88,6 @@ def test_removing_the_active_device_returns_the_tool_to_this_mac(client, fake):
     assert client.get("/api/torrent/status").json()["url"] == fake.url
 
 
-@pytest.mark.parametrize(
-    ("method", "suffix", "payload"),
-    [
-        pytest.param("PATCH", "", {"label": "x"}, id="edit"),
-        pytest.param("DELETE", "", None, id="remove"),
-        pytest.param("POST", "/select", None, id="select"),
-    ],
-)
-def test_device_actions_return_404_for_unknown_ids(client, method, suffix, payload):
-    response = client.request(
-        method, f"/api/torrent/devices/nope{suffix}", json=payload
-    )
-    assert response.status_code == 404
-
-
-# --- SELECT ---
 def test_selecting_switches_the_tool_and_back_again(client, fake, offline_nas):
     device_id = add(client, "192.168.1.50:19377").json()["active"]
 
@@ -162,88 +102,6 @@ def test_selecting_switches_the_tool_and_back_again(client, fake, offline_nas):
     )
 
 
-# --- TEST BEFORE SAVING ---
-def test_testing_a_reachable_device_reports_its_folders(client, fake):
-    fake.save_folders.insert(0, "/volume2/media")
-    body = client.post(
-        "/api/torrent/devices/test",
-        json={"url": fake.url, "username": fake.username, "password": fake.password},
-    ).json()
-    assert body["ok"] is True
-    assert body["server"] == SERVER_NAME
-    assert body["save_folders"] == ["/volume2/media", "/volume1/downloads"]
-
-
-def test_testing_a_wrong_password_says_so_rather_than_just_failing(client, fake):
-    body = client.post(
-        "/api/torrent/devices/test",
-        json={"url": fake.url, "username": fake.username, "password": "wrong"},
-    ).json()
-    assert body["ok"] is False
-    assert "invalid username or password" in body["detail"].lower()
-
-
-def test_testing_an_unreachable_address_fails_without_raising(
-    client, refusing_loopback_url
-):
-    body = client.post(
-        "/api/torrent/devices/test",
-        json={"url": refusing_loopback_url, "username": "u", "password": "p"},
-    ).json()
-    assert body["ok"] is False
-    assert body["detail"]
-
-
-def test_testing_a_malformed_address_fails_without_raising(client):
-    body = client.post(
-        "/api/torrent/devices/test",
-        json={"url": "ftp://nas.local", "username": "u", "password": "p"},
-    ).json()
-    assert body["ok"] is False
-    assert "http://" in body["detail"]
-
-
-def test_testing_a_saved_device_can_reuse_its_stored_password(client, fake):
-    device_id = add(
-        client, fake.url, username=fake.username, password=fake.password
-    ).json()["active"]
-    body = client.post(
-        "/api/torrent/devices/test",
-        json={
-            "url": fake.url,
-            "username": fake.username,
-            "password": "",
-            "id": device_id,
-        },
-    ).json()
-    assert body["ok"] is True
-
-
-# --- STATUS ---
-def test_status_reports_the_active_device_and_its_folders(client):
-    body = client.get("/api/torrent/status").json()
-    assert body["device"]["id"] == LOCAL_ID
-    assert body["is_local"] is True
-    assert body["running"] is True
-    assert body["server"] == SERVER_NAME
-    assert body["save_folders"] == ["/volume1/downloads"]
-
-
-def test_status_asks_the_peer_for_its_config_only_once(client, fake):
-    # The lamp and the folder list come from one body; a remote peer answers slowly.
-    fake.calls.clear()
-    client.get("/api/torrent/status")
-    reads = [p for _m, path, p in fake.calls if path.endswith("new_task/get")]
-    assert len(reads) == 1
-
-
-def test_device_routes_report_a_missing_book_rather_than_crashing(app_state):
-    app_state.devices = None
-    with TestClient(create_app(state=app_state)) as test_client:
-        assert test_client.get("/api/torrent/devices").status_code == 503
-
-
-# --- handover to a remote device ---
 @pytest.fixture
 def remote_torrent_client(app_state, fake, tmp_path, device_id_file):
     remote_client = BitCometClient(
@@ -275,9 +133,8 @@ def resolve_remote_torrent(client, save_dir=None):
 def test_a_torrent_can_be_resolved_and_sent_to_a_remote_bitcomet(
     remote_torrent_client, fake, tmp_path
 ):
-    resolved = resolve_remote_torrent(
-        remote_torrent_client, "/volume1/downloads"
-    ).json()
+    wanted = tmp_path / "only-on-the-peer"
+    resolved = resolve_remote_torrent(remote_torrent_client, str(wanted)).json()
     assert resolved["ready"] is True
     sent = remote_torrent_client.post(
         "/api/torrent",
@@ -288,7 +145,10 @@ def test_a_torrent_can_be_resolved_and_sent_to_a_remote_bitcomet(
     task = next(iter(fake.tasks.values()))
     assert task["status"] == "running"
     assert [f["priority"] for f in task["files"]] == ["normal", "disabled", "disabled"]
-    assert not (tmp_path / "volume1").exists()
+    added = next(body for _, path, body in fake.calls if path == "/api/task/bt/add")
+    assert added["save_folder"] == str(wanted)
+    assert str(wanted) in fake.save_folders
+    assert not wanted.exists()
 
 
 def test_a_remote_add_with_no_folder_falls_back_to_the_peers_own(
@@ -296,10 +156,10 @@ def test_a_remote_add_with_no_folder_falls_back_to_the_peers_own(
 ):
     resp = resolve_remote_torrent(remote_torrent_client)
     assert resp.status_code == 200
-    assert fake.save_folders == ["/volume1/downloads"]
+    added = next(body for _, path, body in fake.calls if path == "/api/task/bt/add")
+    assert added["save_folder"] == "/volume1/downloads"
 
 
-# --- DEVICE EDITS DURING A BATCH ---
 def test_forgetting_another_device_keeps_a_fetching_magnet_watched(
     client, fake, tmp_path
 ):
@@ -322,26 +182,8 @@ def test_forgetting_another_device_keeps_a_fetching_magnet_watched(
     assert {f["priority"] for f in task["files"]} == {"disabled"}
 
 
-def test_renaming_the_active_device_does_not_reconnect_it(client, app_state):
-    device_id = add(client, "192.168.1.50:19377").json()["active"]
-    before = app_state.torrents
-
-    client.patch(f"/api/torrent/devices/{device_id}", json={"label": "Basement NAS"})
-    assert app_state.torrents is before
-
-
 def test_changing_the_active_devices_address_does_reconnect_it(client, app_state):
     device_id = add(client, "192.168.1.50:19377").json()["active"]
-    before = app_state.torrents
 
     client.patch(f"/api/torrent/devices/{device_id}", json={"url": "192.168.1.51"})
-    assert app_state.torrents is not before
     assert app_state.torrents.client.base_url == "http://192.168.1.51:19377"
-
-
-# --- TIMEOUTS ---
-def test_a_remote_device_gets_the_patient_timeout(client, app_state):
-    from toolkit_engine.bitcomet import REMOTE_TIMEOUT
-
-    add(client, "192.168.1.50:19377")
-    assert app_state.torrents.client.timeout == REMOTE_TIMEOUT

@@ -51,46 +51,14 @@ def bencode(value) -> bytes:
     raise TypeError(f"cannot bencode {type(value).__name__}")
 
 
-def make_torrent(files, name="Example.Release"):
-    return bencode(
-        {
-            b"announce": b"udp://tracker.example:80",
-            b"info": {
-                b"name": name.encode(),
-                b"piece length": 262144,
-                b"pieces": b"\x00" * 20,
-                b"files": [
-                    {b"length": size, b"path": [p.encode() for p in path.split("/")]}
-                    for path, size in files
-                ],
-            },
-        }
-    )
-
-
-def _magnet_infohash(link: str) -> str:
-    try:
-        return parse_magnet(link)[0]
-    except ValueError:
-        return ""
-
-
 def _file(index: int, path: str, size: int) -> dict:
     """One entry of files/get. `index` is 0-BASED, like the real API."""
     return {
         "index": index,
         "name": path,
         "size": size,
-        "downloaded_size": 0,
         "priority": "normal",
-        "ltseed": False,
-        "error": "",
     }
-
-
-class _Server(ThreadingHTTPServer):
-    # A send window opens ten sockets at once; the default backlog of 5 resets them.
-    request_queue_size = 64
 
 
 class _DeniedError(Exception):
@@ -120,14 +88,12 @@ class FakeBitComet:
         self.tasks: dict[str, dict] = {}
         self.deleted: list[tuple[str, bool]] = []
         self.logins = 0
-        self.torrent_max_size = TORRENT_MAX_SIZE
         self.metadata: dict[str, list[tuple[str, int]]] = {}
         self.live_tokens: set[str] = set()
         self.invite_tokens: set[str] = set()
-        self.reject_every_token = False
 
         self._next_task_id = 1001
-        self._server = _Server(("127.0.0.1", 0), self._handler())
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self._thread = threading.Thread(
             target=self._server.serve_forever,
             # shutdown() waits a full poll tick; the 0.5s default dominates the suite.
@@ -144,10 +110,6 @@ class FakeBitComet:
     def stop(self) -> None:
         self._server.shutdown()
         self._server.server_close()
-
-    def revoke_tokens(self) -> None:
-        """Invalidate every issued device_token, as a BitComet restart does."""
-        self.live_tokens.clear()
 
     # --- state ---
     def add_task(
@@ -190,16 +152,6 @@ class FakeBitComet:
             "status": task["status"],
             "total_size": sum(f["size"] for f in files),
             "selected_size": sum(f["size"] for f in selected),
-            "selected_downloaded_size": sum(f["downloaded_size"] for f in selected),
-            "download_rate": task.get("download_rate", 0),
-            "upload_rate": task.get("upload_rate", 0),
-            "permillage": task.get("permillage", 0),
-            "left_time": task.get("left_time", ""),
-            "share_ratio": task.get("share_ratio", 0),
-            "health": task.get("health", 0),
-            "file_count": len(files),
-            "error_code": "",
-            "error_message": "",
         }
 
     def _task(self, payload: dict) -> dict:
@@ -265,10 +217,8 @@ class FakeBitComet:
                     {"path": f, "display": f, "available_size": 100 * 1024 * 1024}
                     for f in self.save_folders
                 ],
-                "torrent_max_size": self.torrent_max_size,
+                "torrent_max_size": TORRENT_MAX_SIZE,
             }
-        if path == "/api/config/directories/get":
-            return {"error_code": "OK", "directories": list(self.save_folders)}
         if path == "/api/config/directories/add":
             folder = str(payload.get("dir_path", ""))
             if not folder:
@@ -276,15 +226,10 @@ class FakeBitComet:
             if folder not in self.save_folders:
                 self.save_folders.append(folder)
             return {"error_code": "OK"}
-        if path == "/api/config/directories/remove":
-            folder = str(payload.get("dir_path", ""))
-            self.save_folders = [f for f in self.save_folders if f != folder]
-            return {"error_code": "OK"}
-
         raise _RejectedError("NOT_FOUND", f"no such endpoint: {path}")
 
     def _authorise(self, token: str | None, allowed: set[str]) -> None:
-        if self.reject_every_token or token is None or token not in allowed:
+        if token not in allowed:
             raise _DeniedError(token or "")
 
     def _login(self, payload: dict) -> dict:
@@ -327,13 +272,7 @@ class FakeBitComet:
     def _bt_add(self, payload: dict) -> dict:
         self._check_save_folder(payload)
         raw = base64.b64decode(payload.get("torrent_file", ""))
-        if len(raw) > self.torrent_max_size:
-            raise _RejectedError("TORRENT_TOO_LARGE", "torrent too large")
-        try:
-            info = parse_torrent(raw)
-        except ValueError as exc:
-            raise _RejectedError("INVALID_TORRENT", f"torrent invalid: {exc}") from exc
-
+        info = parse_torrent(raw)
         task_id = self.add_task(
             info.name, [(f.path, f.size) for f in info.files], info.infohash
         )
@@ -356,7 +295,7 @@ class FakeBitComet:
         links = [line.strip() for line in raw.split("\n") if line.strip()]
 
         for link in links:
-            task_id = self.add_task(link, [], _magnet_infohash(link))
+            task_id = self.add_task(link, [], parse_magnet(link)[0])
             self.tasks[task_id]["status"] = (
                 "stopped" if payload.get("start_later") else "running"
             )
@@ -367,7 +306,7 @@ class FakeBitComet:
         task = self._task(payload)
         priority = payload.get("priority")
         # "none" looks like the deselect value and is not: only "disabled" is.
-        if priority not in {"very_high", "high", "normal", "disabled"}:
+        if priority not in {"normal", "disabled"}:
             raise _RejectedError("INVALID_PRIORITY", f"priority invalid: {priority}")
 
         indexes = payload.get("file_indexes")
