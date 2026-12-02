@@ -71,6 +71,9 @@ async def test_artifact_download_preserves_existing_files_and_saves_requested_by
             await api.download("/artifacts/a1", str(output))
         assert output.read_bytes() == b"existing download"
         args = {"artifact_id": "a1", "output_path": str(output)}
+        refused = await client.call_tool("artifact_download", args)
+        assert refused.is_error
+        assert output.read_bytes() == b"existing download"
         downloaded = await client.call_tool(
             "artifact_download", {**args, "overwrite": True}
         )

@@ -570,6 +570,7 @@ def test_reviewed_node_update_commits_both_pins_and_workspace_lock(
     client, node_workspace
 ):
     pin, package, lock = node_workspace(with_dependency=True)
+    original_package = package.read_bytes()
     repo = lock.parent
     folder = {"folder": str(pin.parent)}
     scan = client.post("/api/deps/scan", json=folder).json()["job_id"]
@@ -590,9 +591,10 @@ def test_reviewed_node_update_commits_both_pins_and_workspace_lock(
     ) == {str(p.relative_to(repo)) for p in (pin, package, lock)}
     assert _git(repo, "status", "--porcelain").stdout == ""
     assert pin.read_bytes() == b"22.1.1\r\n"
-    assert (
-        json.loads(package.read_bytes())["devEngines"]["runtime"]["version"] == "22.1.1"
+    expected_package = original_package.replace(b'"^18.2.0"', b'"^19.1.0"').replace(
+        b'"22.1.0"', b'"22.1.1"'
     )
+    assert package.read_bytes() == expected_package
     assert _git(repo, "show", f"HEAD:{lock.name}").stdout.splitlines()[-2:] == [
         "# resolved ^19.1.0 22.1.0 22.1.0",
         "# resolved ^19.1.0 22.1.1 22.1.1",
@@ -714,7 +716,7 @@ def test_apply_uses_reviewed_versions_and_rejects_edited_targets(
     edits = {
         npm: package.replace("VERSION", "1.0.2").encode(),
         pnpm: b"{}",
-        pin: b"lts/*\n",
+        pin: b"v22.1.9\n",
     }
     for path, content in edits.items():
         path.write_bytes(content)
