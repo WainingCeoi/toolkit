@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -1072,6 +1073,25 @@ def test_uv_preview_stages_external_workspace_members_and_wheels(tmp_path):
     before = depsync.uv_workspace_fingerprint(app)
     (utils / "pyproject.toml").write_text(SAMPLE_PYPROJECT.replace("0.1.0", "0.2.0"))
     assert depsync.uv_workspace_fingerprint(app) != before
+
+
+def test_uv_scan_ignores_unreadable_unrelated_files_and_fifos(tmp_path, monkeypatch):
+    root = _uv_project(tmp_path, '[project]\ndependencies = ["fastapi>=0.100.0"]\n')
+    os.mkfifo(root / "pipe")
+    private = root / "private"
+    private.touch()
+    private.chmod(0)
+    monkeypatch.setattr(depsync, "run_uv_upgrade", lambda *_: (True, "Resolved"))
+
+    target = depsync.Manifest(root / "pyproject.toml", "uv", "pyproject.toml")
+    result = depsync.scan_manifest(target)
+    assert result["error"] is None
+    assert [(b["name"], b["new"]) for b in result["bumps"]] == [
+        ("fastapi", ">=0.115.0")
+    ]
+    if not os.access(private, os.R_OK):
+        (root / "uv.lock").chmod(0)
+        assert "Permission denied" in depsync.scan_manifest(target)["error"]
 
 
 @pytest.mark.parametrize(

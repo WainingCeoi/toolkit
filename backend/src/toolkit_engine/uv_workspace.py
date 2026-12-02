@@ -269,6 +269,11 @@ def stage_uv_workspace(root: Path) -> Iterator[Path]:
                 path = here / name
                 if path == stage or _unusable_link(path):
                     skipped.add(name)
+                elif not path.is_dir() and (
+                    not path.is_file()
+                    or (path not in files and not os.access(path, os.R_OK))
+                ):
+                    skipped.add(name)
             return skipped
 
         for source in trees:
