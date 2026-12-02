@@ -871,40 +871,40 @@ def compute_npm_bumps(package_json_path: Path, latest: dict[str, str]) -> list[B
     return bumps
 
 
-def _table_span(text: str, table: str) -> tuple[int, int] | None:
-    """The body of the ``"table": { … }`` object, so no other table is rewritten."""
-    opening = re.search(r'"' + re.escape(table) + r'"\s*:\s*\{', text)
-    if opening is None:
-        return None
-    depth = 1
-    for token in re.finditer(r'"(?:[^"\\]|\\.)*"|[{}]', text[opening.end() :]):
-        depth += {"{": 1, "}": -1}.get(token.group(), 0)
-        if depth == 0:
-            return opening.end(), opening.end() + token.start()
-    return None
+_JSON_FIELD = re.compile(r'\s*[{,]\s*("(?:[^"\\]|\\.)*")\s*:\s*')
+
+
+def _json_value_spans(text: str, offset: int) -> dict[str, tuple[int, int]]:
+    """Locate the immediate members of one JSON object without reformatting it."""
+    spans = {}
+    decoder = json.JSONDecoder()
+    while field := _JSON_FIELD.match(text, offset):
+        start = field.end()
+        _, offset = decoder.raw_decode(text, start)
+        spans[json.loads(field[1])] = start, offset
+    return spans
 
 
 def apply_npm_bumps(package_json_path: Path, bumps: list[Bump]) -> None:
     """Rewrite each `"name": "range"` value in place, tolerant of JSON spacing."""
     text = package_json_path.read_text(encoding="utf-8", newline="")
+    tables = _json_value_spans(text, 0)
+    entries = {
+        (table, name): span
+        for table in {b.table for b in bumps} & tables.keys()
+        for name, span in _json_value_spans(text, tables[table][0]).items()
+    }
+    edits = []
     for bump in bumps:
-        pattern = re.compile(
-            r'("' + re.escape(bump.name) + r'"\s*:\s*)"' + re.escape(bump.old) + r'"'
-        )
-        span, n = _table_span(text, bump.table), 0
-        if span is not None:
-            start, end = span
-            body, n = pattern.subn(
-                lambda m, new=bump.new: m.group(1) + f'"{new}"',
-                text[start:end],
-                count=1,
-            )
-            text = text[:start] + body + text[end:]
-        if n == 0:
+        span = entries.get((bump.table, bump.name))
+        if span is None or json.loads(text[slice(*span)]) != bump.old:
             raise ValueError(
                 f'could not locate "{bump.name}": "{bump.old}" '
                 f"in {package_json_path.name}"
             )
+        edits.append((*span, bump.new))
+    for start, end, version in sorted(edits, reverse=True):
+        text = text[:start] + json.dumps(version) + text[end:]
     package_json_path.write_text(text, encoding="utf-8", newline="")
 
 
@@ -1112,6 +1112,7 @@ def _runtime_bump(
 _LOCKS = {"uv": "uv.lock", "npm": "package-lock.json"}
 _NPM_RETRY_ROUNDS = 3
 UV_PREVIEW_STALE = "The uv project changed since the preview. Scan again."
+PREVIEW_STALE = "The target changed since the preview. Scan again."
 
 
 @dataclass(frozen=True)
@@ -1349,16 +1350,38 @@ def write_reviewed_uv_workspace(
 
 
 def write_manifest(
-    manifest: Manifest, *, releases: RuntimeReleases | None = None
+    manifest: Manifest,
+    *,
+    releases: RuntimeReleases | None = None,
+    preview: dict | None = None,
 ) -> dict:
     """Write one manifest and refresh its lockfile if needed, without committing."""
     result = _write_result(manifest)
+    if preview is not None and (preview["error"] or not preview["bumps"]):
+        result["error"] = preview["error"]
+        return result
     originals: dict[str, str | None] = {}
     try:
         if manifest.is_runtime:
-            bump, result["error"] = _runtime_bump(
-                manifest, releases or RuntimeReleases()
-            )
+            if preview is None:
+                bump, result["error"] = _runtime_bump(
+                    manifest, releases or RuntimeReleases()
+                )
+            else:
+                (change,) = preview["bumps"]
+                path = manifest.path
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError(PREVIEW_STALE)
+                original = path.read_text(encoding="utf-8", newline="")
+                span = _pin_span(original, manifest.kind)
+                if span is None or original[slice(*span)] != change["old"]:
+                    raise ValueError(PREVIEW_STALE)
+                start, end = span
+                bump = Bump(
+                    **change,
+                    raw=original,
+                    raw_new=original[:start] + change["new"] + original[end:],
+                )
             if bump is not None:
                 path = manifest.path
                 if (
@@ -1378,7 +1401,7 @@ def write_manifest(
                     originals=originals,
                 )
             return result
-        return _write_manifest(manifest, result, originals)
+        return _write_manifest(manifest, result, originals, preview)
     except Exception as exc:  # noqa: BLE001 — one bad manifest fails on its own
         with contextlib.suppress(OSError):  # a rollback that cannot write is moot here
             restore(originals)
@@ -1386,14 +1409,29 @@ def write_manifest(
         return result
 
 
-def _write_manifest(manifest: Manifest, result: dict, originals: dict) -> dict:
+def _write_manifest(
+    manifest: Manifest, result: dict, originals: dict, preview: dict | None
+) -> dict:
     folder = str(manifest.path.parent)
+    original = None
     if manifest.kind == "uv":
         resolved, err = resolved_versions(folder)
         if err:
             result["error"] = err
             return result
         bumps = compute_uv_bumps(manifest.path, resolved)
+    elif preview is not None:
+        original = manifest.path.read_text(encoding="utf-8", newline="")
+        data = json.loads(original)
+        bumps = []
+        for change in preview["bumps"]:
+            entries = data.get(change["table"]) if isinstance(data, dict) else None
+            if (
+                not isinstance(entries, dict)
+                or entries.get(change["name"]) != change["old"]
+            ):
+                raise ValueError(PREVIEW_STALE)
+            bumps.append(Bump(**change, raw=change["old"], raw_new=change["new"]))
     else:
         latest, err = _js_latest(manifest)
         if err:
@@ -1410,7 +1448,9 @@ def _write_manifest(manifest: Manifest, result: dict, originals: dict) -> dict:
     )
     originals.update(
         {
-            str(manifest.path): manifest.path.read_text(encoding="utf-8", newline=""),
+            str(manifest.path): original
+            if original is not None
+            else manifest.path.read_text(encoding="utf-8", newline=""),
             str(lock): lock.read_text(encoding="utf-8", newline="")
             if lock.is_file()
             else None,

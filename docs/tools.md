@@ -49,7 +49,9 @@ and are saved to `backend/.env`; automatic runs keep the stopping point updated.
 Scan results are grouped by project, even when you scan just one project.
 Groups with proposed updates or scan errors open by default. Expand an
 up-to-date project to see the checked files grouped by directory. **Apply**
-uses the proposed updates from the whole scan.
+uses the proposed updates from the whole scan. For npm, pnpm, and interpreter
+pins, it writes the reviewed versions. If a reviewed entry has changed, Apply
+reports that file as stale and asks you to scan again.
 
 When the selected folder contains multiple projects, scanning and applying
 process up to four independent projects at a time. A `backend/` and `frontend/`
@@ -70,7 +72,8 @@ existing `uv.lock` refreshed as well, even with no upgrades of its own.
 Scanning refreshes npm and pnpm lockfiles. Without a completed scan of the
 folder (possible only through the API or MCP), Apply does not upgrade uv
 dependencies; it only raises their minimum versions to the versions already
-in `uv.lock`.
+in `uv.lock`. Without a completed scan, Apply looks up current npm and pnpm
+versions and compatible interpreter patches when it runs.
 
 Scanning skips members of Yarn and Bun workspaces, including when the selected
 folder is a member.

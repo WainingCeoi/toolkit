@@ -873,11 +873,10 @@ def test_projects_overlap_with_backend_before_frontend(
         frontends.add(name)
         return True, "Resolved"
 
-    def frontend_latest(folder):
-        frontend(folder)
+    def frontend_refresh(folder):
         backend_manifest = Path(folder).parent / "backend" / "pyproject.toml"
         assert "fastapi>=0.115.0" in backend_manifest.read_text(encoding="utf-8")
-        return LATEST, None
+        return frontend(folder)
 
     folder = {"folder": str(tmp_path)}
     if operation == "scan":
@@ -895,7 +894,7 @@ def test_projects_overlap_with_backend_before_frontend(
 
     if operation == "apply":
         monkeypatch.setattr(depsync, "uv_lock_refresh", backend)
-        monkeypatch.setattr(depsync, "npm_latest", frontend_latest)
+        monkeypatch.setattr(depsync, "npm_lock_refresh", frontend_refresh)
         response = client.post(
             "/api/deps/apply", json={**folder, "commit": False, "scan_job_id": job_id}
         )
@@ -903,6 +902,54 @@ def test_projects_overlap_with_backend_before_frontend(
         body = response.json()
         assert body["written_total"] == 16, body
     assert frontends == set(completed)
+
+
+def test_apply_uses_reviewed_versions_and_rejects_edited_targets(
+    client, tmp_path, monkeypatch
+):
+    package = (
+        '{"config":{"dependencies":{"x":"^1.0.0"}}, "dependencies":{"x":"^VERSION"}}'
+    )
+    npm, pnpm = [
+        _npm_project(tmp_path / kind, package.replace("VERSION", "1.0.0"))
+        / "package.json"
+        for kind in ("npm", "pnpm")
+    ]
+    pnpm.with_name("pnpm-lock.yaml").touch()
+    pin = tmp_path / ".node-version"
+    pin.write_bytes(b"v22.1.0\r\n")
+    _fake_syncs(monkeypatch)
+    for command in ("run_pnpm_upgrade", "npm_lock_refresh", "pnpm_lock_refresh"):
+        monkeypatch.setattr(depsync, command, lambda *_: (True, "ok"))
+    latest = {"x": "1.1.0"}
+    for lookup in ("npm_latest", "pnpm_latest"):
+        monkeypatch.setattr(depsync, lookup, lambda _: (latest, None))
+    monkeypatch.setattr(depsync.RuntimeReleases, "node", (["22.1.1"], None))
+    folder = {"folder": str(tmp_path)}
+    scan = client.post("/api/deps/scan", json=folder).json()["job_id"]
+    snapshot = _wait(client, scan)
+    assert snapshot["state"] == "done", snapshot
+    assert snapshot["result"]["total_bumps"] == 3
+    apply = {**folder, "scan_job_id": scan, "commit": False}
+
+    latest["x"] = "2.0.0"
+    monkeypatch.setattr(depsync.RuntimeReleases, "node", (["22.1.2"], None))
+    result = client.post("/api/deps/apply", json=apply).json()
+    assert result["written_total"] == 3, result
+    assert npm.read_text() == pnpm.read_text() == package.replace("VERSION", "1.1.0")
+    assert pin.read_bytes() == b"v22.1.1\r\n"
+
+    edits = {
+        npm: package.replace("VERSION", "1.0.2").encode(),
+        pnpm: b"{}",
+        pin: b"lts/*\n",
+    }
+    for path, content in edits.items():
+        path.write_bytes(content)
+    stale = client.post("/api/deps/apply", json=apply).json()
+    assert stale["written_total"] == 0 and len(stale["results"]) == 3
+    assert all("Scan again" in t["error"] for t in stale["results"])
+    assert {path: path.read_bytes() for path in edits} == edits
 
 
 def test_apply_serializes_projects_sharing_a_pnpm_lock(client, tmp_path, monkeypatch):
