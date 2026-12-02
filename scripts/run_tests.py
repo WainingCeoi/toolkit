@@ -444,6 +444,7 @@ def main():
 
             results.update(run_test_suites(suites, reports))
             for name, suite_checks in suites.items():
+                print(f"\n{name.capitalize()} code checks", flush=True)
                 log = reports / f"{name}.log"
                 for label, command in suite_checks.checks:
                     try:

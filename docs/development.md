@@ -40,8 +40,9 @@ The frontend install provides the pinned Node.js runtime for `pnpm run` scripts.
 `make test` prints its temporary run directory, which contains `backend.log` and
 `frontend.log` for the selected suites, including the frontend build results.
 The terminal shows live pytest case counts and Vitest file and case counts.
-Piped output and CI show a single test summary, followed by the remaining
-checks. Failures include the tail of the relevant step's log. Press **Ctrl-C**
+Piped output and CI show a single test summary. The remaining checks appear
+under backend and frontend headings. Failures include the tail of the relevant
+step's log. Press **Ctrl-C**
 to stop both suites.
 
 Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` for one suite and its checks.
