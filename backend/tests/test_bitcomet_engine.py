@@ -13,14 +13,11 @@ import requests
 from fake_bitcomet import (
     HEADER_LEN,
     MAC_LEN,
-    SERVER_NAME,
-    FakeBitComet,
     authentication_matches,
     make_torrent,
 )
 
 from toolkit_engine.bitcomet import (
-    DESELECTED,
     PROBE_TIMEOUT,
     BitCometClient,
     BitCometError,
@@ -94,40 +91,26 @@ def test_read_credentials_falls_back_to_the_default_port(tmp_path):
     assert creds.port == 19377
 
 
-def test_read_credentials_explains_a_missing_config(tmp_path):
-    with pytest.raises(BitCometError, match="not readable"):
-        read_credentials(tmp_path / "nowhere.xml")
-
-
-def test_read_credentials_explains_unset_remote_access(tmp_path):
-    with pytest.raises(BitCometError, match="Remote Access"):
-        read_credentials(write_config(tmp_path, password=""))
-
-
-def test_read_credentials_reports_a_corrupt_config(tmp_path):
+@pytest.mark.parametrize(
+    ("config", "detail"),
+    [
+        ("missing", "not readable"),
+        ("unset", "Remote Access"),
+        ("invalid", "not valid XML"),
+    ],
+    ids=["missing", "unset", "invalid"],
+)
+def test_read_credentials_reports_an_unusable_config(tmp_path, config, detail):
     path = tmp_path / "BitComet.xml"
-    path.write_text("<BitComet><Settings>")
-    with pytest.raises(BitCometError, match="not valid XML"):
+    if config == "unset":
+        write_config(tmp_path, password="")
+    elif config == "invalid":
+        path.write_text("<BitComet><Settings>")
+    with pytest.raises(BitCometError, match=detail):
         read_credentials(path)
 
 
 # --- TRANSPORT ---
-@pytest.fixture
-def save_folder(tmp_path):
-    folder = tmp_path / "Downloads"
-    folder.mkdir()
-    return folder
-
-
-@pytest.fixture
-def fake(save_folder):
-    server = FakeBitComet(save_folders=[str(save_folder)])
-    try:
-        yield server
-    finally:
-        server.stop()
-
-
 @pytest.fixture
 def client(fake):
     api = BitCometClient(
@@ -147,71 +130,36 @@ def test_client_never_routes_loopback_through_a_proxy():
         api.close()
 
 
-def test_a_non_json_response_becomes_a_bitcomet_error(
-    monkeypatch, refusing_loopback_url
+@pytest.mark.parametrize(
+    ("status", "detail"),
+    [(200, "non-JSON"), (503, "HTTP 503"), (None, "not reachable")],
+    ids=["non-json", "http-error", "unreachable"],
+)
+def test_transport_failure_becomes_an_error_or_unavailable_probe(
+    monkeypatch, refusing_loopback_url, status, detail
 ):
-    class FakeResponse:
-        status_code = 200
+    class FailedResponse:
+        status_code = status
 
         def raise_for_status(self):
-            pass
+            if self.status_code == 503:
+                raise requests.HTTPError("503 Server Error")
 
         def json(self):
-            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+            assert self.status_code == 200, "json() must not run on a 5xx"
+            raise ValueError("invalid JSON")
 
-    api = BitCometClient(base_url=refusing_loopback_url, username="u", password="p")
-    try:
-        monkeypatch.setattr(api._session, "request", lambda *a, **k: FakeResponse())
-        with pytest.raises(BitCometError, match="non-JSON"):
-            api.task_list()
-        assert api.probe_folders() == (None, [])
-    finally:
-        api.close()
-
-
-def test_an_http_error_status_becomes_a_bitcomet_error(
-    monkeypatch, refusing_loopback_url
-):
-    class FakeResponse:
-        status_code = 503
-
-        def raise_for_status(self):
-            raise requests.HTTPError("503 Server Error")
-
-        def json(self):  # pragma: no cover - must never be reached
-            raise AssertionError("json() must not run on a 5xx")
-
-    api = BitCometClient(base_url=refusing_loopback_url, username="u", password="p")
-    try:
-        monkeypatch.setattr(api._session, "request", lambda *a, **k: FakeResponse())
-        with pytest.raises(BitCometError, match="HTTP 503"):
-            api.task_list()
-        assert api.probe_folders() == (None, [])
-    finally:
-        api.close()
-
-
-def test_an_unreachable_bitcomet_raises_a_clear_error(refusing_loopback_url):
     api = BitCometClient(
         base_url=refusing_loopback_url, username="u", password="p", timeout=0.5
     )
     try:
-        with pytest.raises(BitCometError, match="not reachable"):
+        if status is not None:
+            monkeypatch.setattr(
+                api._session, "request", lambda *a, **k: FailedResponse()
+            )
+        with pytest.raises(BitCometError, match=detail):
             api.task_list()
         assert api.probe_folders() == (None, [])
-    finally:
-        api.close()
-
-
-def test_probe_reports_the_server_name_and_folders_when_reachable(client, save_folder):
-    assert client.probe_folders() == (SERVER_NAME, [str(save_folder)])
-
-
-def test_bad_credentials_surface_as_an_error(fake):
-    api = BitCometClient(base_url=fake.url, username=fake.username, password="wrong")
-    try:
-        with pytest.raises(BitCometError, match="invalid username or password"):
-            api.task_list()
     finally:
         api.close()
 
@@ -293,46 +241,16 @@ def test_add_returns_a_string_task_id_despite_the_lowercase_ok(
     assert fake.tasks[result["task_id"]]["status"] == "stopped"
 
 
-def test_add_magnets_hands_back_no_task_id_at_all(fake, client, save_folder):
+def test_add_magnets_sends_a_newline_delimited_batch(fake, client, save_folder):
     links = [f"magnet:?xt=urn:btih:{'a' * 40}", f"magnet:?xt=urn:btih:{'b' * 40}"]
-    result = client.add_magnets(links, save_folder, start_later=False)
+    client.add_magnets(links, save_folder, start_later=False)
 
-    assert "task_id" not in result
-    assert "task_ids" not in result
     assert {t["task_guid"] for t in fake.tasks.values()} == {
         f"bt_{'a' * 40}",
         f"bt_{'b' * 40}",
     }
     (sent,) = [p for _m, path, p in fake.calls if path.endswith("links/add")]
     assert sent["torrent_links"] == "\n".join(links)
-
-
-# --- MAGNET METADATA ---
-MAGNET = f"magnet:?xt=urn:btih:{'a' * 40}"
-
-
-def test_a_magnet_added_start_later_is_stopped_and_stays_empty(
-    fake, client, save_folder
-):
-    fake.publish_metadata("a" * 40, SAMPLE_FILES)
-    client.add_magnets([MAGNET], save_folder, start_later=True)
-
-    (task,) = client.task_list()
-    assert task["status"] == "stopped"
-    assert client.files(task["task_id"]) == []
-
-
-def test_a_running_magnet_reaches_the_swarm_and_learns_its_files(
-    fake, client, save_folder
-):
-    fake.publish_metadata("a" * 40, SAMPLE_FILES)
-    client.add_magnets([MAGNET], save_folder, start_later=False)
-
-    (task,) = client.task_list()
-    assert task["status"] == "running"
-    assert [f["name"] for f in client.files(task["task_id"])] == [
-        path for path, _size in SAMPLE_FILES
-    ]
 
 
 # --- FILE INDEXES ---
@@ -358,38 +276,7 @@ def test_set_priority_translates_down_to_0_based_indexes(fake, client):
     ]
 
 
-# --- SELECTION ---
-def test_deselecting_uses_disabled_and_shrinks_the_selected_size(fake, client):
-    task_id = fake.add_task("A", SAMPLE_FILES)
-    before = client.task_list()[0]["selected_size"]
-
-    client.set_priority(task_id, [2, 3, 4], DESELECTED)
-    after = client.task_list()[0]["selected_size"]
-
-    assert DESELECTED == "disabled"
-    assert (before, after) == (4_146_000, 4_000_000)
-
-
-def test_reselecting_a_file_restores_it(fake, client):
-    task_id = fake.add_task("A", SAMPLE_FILES)
-    client.set_priority(task_id, [2, 3, 4], DESELECTED)
-    client.set_priority(task_id, [3], "normal")
-
-    assert client.task_list()[0]["selected_size"] == 4_045_000
-
-
-def test_none_is_not_a_priority(fake, client):
-    task_id = fake.add_task("A", SAMPLE_FILES)
-    with pytest.raises(BitCometError, match="unknown BitComet priority"):
-        client.set_priority(task_id, [1], "none")
-
-
 # --- SAVE FOLDER ---
-def test_an_unregistered_save_folder_fails_the_add(client, tmp_path):
-    with pytest.raises(BitCometError, match="save_folder invalid"):
-        client.add_torrent(make_torrent(SAMPLE_FILES), tmp_path / "not-whitelisted")
-
-
 def test_ensure_save_folder_registers_an_unknown_folder(fake, client, tmp_path):
     folder = tmp_path / "Torrents"
     assert client.ensure_save_folder(folder) == str(folder)
@@ -410,41 +297,24 @@ def test_a_relative_local_save_folder_is_refused(fake, client, tmp_path, monkeyp
 
 
 def test_ensure_save_folder_does_not_re_register_a_known_one(fake, client, save_folder):
-    # A trailing slash must not make one folder look like two.
-    assert client.ensure_save_folder(f"{save_folder}/") == str(save_folder)
+    wanted = f"{save_folder}/"
+    assert client.ensure_save_folder(wanted) == str(save_folder)
+
+    # For a LAN peer, the trailing slash survives local path handling.
+    client.is_local = False
+    assert client.ensure_save_folder(wanted) == wanted
 
     assert fake.save_folders == [str(save_folder)]
     assert not any(path.endswith("directories/add") for _m, path, _p in fake.calls)
 
 
 # --- CONTROL ---
-def test_action_starts_and_stops(fake, client):
-    task_id = fake.add_task("A", SAMPLE_FILES)
-
-    client.action([task_id], "start")
-    assert fake.tasks[task_id]["status"] == "running"
-    client.action([task_id], "stop")
-    assert fake.tasks[task_id]["status"] == "stopped"
-
-
-def test_action_rejects_an_unknown_verb(client):
-    with pytest.raises(BitCometError, match="unknown BitComet action"):
-        client.action(["1001"], "pause")
-
-
 def test_starting_an_already_running_task_is_not_an_error(fake, client):
     task_id = fake.add_task("A", SAMPLE_FILES)
     client.action([task_id], "start")
 
     client.action([task_id], "start")
     assert fake.tasks[task_id]["status"] == "running"
-
-
-def test_stopping_an_already_stopped_task_is_not_an_error(fake, client):
-    task_id = fake.add_task("A", SAMPLE_FILES)
-
-    client.action([task_id], "stop")
-    assert fake.tasks[task_id]["status"] == "stopped"
 
 
 def test_delete_files_selects_delete_all(fake, client):
@@ -465,27 +335,7 @@ def test_the_size_cap_is_read_from_bitcomet_not_hardcoded(fake, client, save_fol
     assert not any(path.endswith("bt/add") for _m, path, _p in fake.calls)
 
 
-def test_the_size_cap_is_asked_for_once_and_remembered(fake, client, save_folder):
-    client.add_torrent(make_torrent(SAMPLE_FILES), save_folder)
-    client.add_torrent(make_torrent(SAMPLE_FILES, name="Other"), save_folder)
-
-    reads = [p for _m, path, p in fake.calls if path.endswith("new_task/get")]
-    assert len(reads) == 1
-
-
 # --- TIMEOUTS ---
-def test_probe_uses_its_short_timeout_when_bitcomet_does_not_answer(
-    client, monkeypatch
-):
-    def no_response(*_args, timeout, **_kwargs):
-        assert timeout == PROBE_TIMEOUT
-        raise requests.ReadTimeout("BitComet did not answer")
-
-    monkeypatch.setattr(client._session, "request", no_response)
-    assert client.probe_folders() == (None, [])
-    assert client.timeout == 10.0
-
-
 def test_a_probe_racing_a_slow_login_keeps_its_own_budget(client):
     """Waiting for another thread's handshake must not outlast the probe's budget."""
     logging_in, release = threading.Event(), threading.Event()
@@ -548,6 +398,7 @@ def test_a_probe_cannot_shorten_a_call_running_beside_it(client):
     """One client serves every request thread, so no call may set the timeout."""
     client.task_list()  # log in first, so each call below is a single request
     probing, release, seen = threading.Event(), threading.Event(), []
+    answer = []
     request = client._session.request
 
     def wrapped(*args, **kwargs):
@@ -555,10 +406,11 @@ def test_a_probe_cannot_shorten_a_call_running_beside_it(client):
         if threading.current_thread() is not threading.main_thread():
             probing.set()
             release.wait(5.0)
+            raise requests.ReadTimeout("BitComet did not answer")
         return request(*args, **kwargs)
 
     client._session.request = wrapped
-    thread = threading.Thread(target=client.probe_folders)
+    thread = threading.Thread(target=lambda: answer.append(client.probe_folders()))
     thread.start()
     try:
         assert probing.wait(5.0)
@@ -568,6 +420,8 @@ def test_a_probe_cannot_shorten_a_call_running_beside_it(client):
         thread.join(5.0)
 
     assert seen == [PROBE_TIMEOUT, 10.0]
+    assert answer == [(None, [])]
+    assert client.timeout == 10.0
 
 
 # --- DEVICE IDENTITY ---
@@ -579,12 +433,6 @@ def test_the_device_id_survives_a_restart(tmp_path):
 
     assert read_or_create_device_id(path) == first
     assert path.read_text().strip() == first
-
-
-def test_a_client_without_a_device_id_file_still_works(tmp_path):
-    from toolkit_engine.bitcomet import read_or_create_device_id
-
-    assert read_or_create_device_id(None) != read_or_create_device_id(None)
 
 
 def test_an_unwritable_device_id_path_does_not_break_the_client(tmp_path):

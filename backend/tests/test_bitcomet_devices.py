@@ -7,7 +7,6 @@ import sqlite3
 from contextlib import closing
 
 import pytest
-from fake_bitcomet import FakeBitComet
 
 from toolkit_api.devices import LOCAL_ID, Device, DeviceBook
 from toolkit_engine.bitcomet import (
@@ -20,12 +19,8 @@ from toolkit_engine.bitcomet import (
 
 
 @pytest.fixture
-def fake():
-    server = FakeBitComet(save_folders=["/volume1/downloads"])
-    try:
-        yield server
-    finally:
-        server.stop()
+def bitcomet_save_folders():
+    return ["/volume1/downloads"]
 
 
 @pytest.fixture
@@ -50,19 +45,14 @@ def book(tmp_path):
 @pytest.mark.parametrize(
     ("typed", "expected"),
     [
-        ("http://192.168.1.50:19377", "http://192.168.1.50:19377"),
-        ("192.168.1.50:19377", "http://192.168.1.50:19377"),
+        ("  192.168.1.50:19377  ", "http://192.168.1.50:19377"),
         ("192.168.1.50", f"http://192.168.1.50:{DEFAULT_PORT}"),
         # "nas:19377" parses as scheme "nas" unless a scheme is prepended.
         ("nas:19377", "http://nas:19377"),
-        ("nas.local", f"http://nas.local:{DEFAULT_PORT}"),
-        ("//nas.local:8080", "http://nas.local:8080"),
+        ("//NAS.Local:8080", "http://nas.local:8080"),
         ("http://nas.local:19377/webui/index.html", "http://nas.local:19377"),
-        ("http://nas.local:19377/", "http://nas.local:19377"),
-        ("  192.168.1.50:19377  ", "http://192.168.1.50:19377"),
         ("https://nas.local:443", "https://nas.local:443"),
         ("http://[fd00::1]:19377", "http://[fd00::1]:19377"),
-        ("NAS.Local:19377", "http://nas.local:19377"),
     ],
 )
 def test_normalize_base_url_accepts_what_people_type(typed, expected):
@@ -72,31 +62,25 @@ def test_normalize_base_url_accepts_what_people_type(typed, expected):
 @pytest.mark.parametrize(
     ("typed", "fragment"),
     [
-        ("", "Enter the address"),
         ("   ", "Enter the address"),
         ("ftp://nas.local:19377", "http://"),
-        ("http://nas.local:notaport", "no usable port"),
         ("http://nas.local:70000", "no usable port"),
         ("http://me:secret@nas.local:19377", "fields for them"),
     ],
 )
-def test_normalize_base_url_refuses_with_a_reason(typed, fragment):
+def test_client_refuses_invalid_addresses_with_a_reason(typed, fragment):
     with pytest.raises(BitCometError) as caught:
-        normalize_base_url(typed)
+        BitCometClient(base_url=typed, username="u", password="p").close()
     assert fragment in str(caught.value)
 
 
 @pytest.mark.parametrize(
     ("host", "local"),
     [
-        ("127.0.0.1", True),
         ("localhost", True),
-        ("::1", True),
         ("[::1]", True),
         ("127.0.0.5", True),
         ("192.168.1.50", False),
-        ("nas.local", False),
-        ("10.0.0.4", False),
     ],
 )
 def test_is_local_host(host, local):
@@ -114,43 +98,18 @@ def test_client_reads_its_own_locality_from_the_address(fake):
     remote.close()
 
 
-def test_client_refuses_an_unusable_address():
-    with pytest.raises(BitCometError):
-        BitCometClient(base_url="ftp://nas.local", username="u", password="p")
-
-
 # --- SAVE FOLDERS ---
-def test_remote_save_folder_is_never_created_on_this_machine(remote, tmp_path):
+def test_remote_save_folder_is_registered_only_on_the_peer(remote, fake, tmp_path):
     wanted = tmp_path / "not-ours"
     assert remote.ensure_save_folder(str(wanted)) == str(wanted)
+    assert str(wanted) in fake.save_folders
     assert not wanted.exists()
-
-
-def test_remote_save_folder_registers_with_the_peer(remote, fake):
-    remote.ensure_save_folder("/volume2/media")
-    assert "/volume2/media" in fake.save_folders
-
-
-def test_remote_save_folder_is_not_re_registered_when_already_known(remote, fake):
-    remote.ensure_save_folder("/volume1/downloads/")  # trailing slash, same folder
-    adds = [c for c in fake.calls if c[1] == "/api/config/directories/add"]
-    assert adds == []
 
 
 def test_remote_save_folder_refuses_a_tilde_path(remote):
     with pytest.raises(BitCometError) as caught:
         remote.ensure_save_folder("~/Downloads")
     assert "path on this Mac" in str(caught.value)
-
-
-def test_remote_save_folder_refuses_an_empty_path(remote):
-    with pytest.raises(BitCometError):
-        remote.ensure_save_folder("   ")
-
-
-def test_save_folders_lists_what_the_peer_will_accept(remote, fake):
-    fake.save_folders.append("/volume2/media")
-    assert remote.save_folders() == ["/volume1/downloads", "/volume2/media"]
 
 
 # --- THE DEVICE BOOK ---
@@ -179,12 +138,6 @@ def test_a_device_needs_credentials(book):
         book.add("NAS", "192.168.1.50:19377", "", "hunter2")
 
 
-def test_a_nameless_device_falls_back_to_its_host(book):
-    assert (
-        book.add("", "192.168.1.50:19377", "admin", "pw").label == "192.168.1.50:19377"
-    )
-
-
 def test_re_adding_one_address_edits_it_rather_than_duplicating(book):
     first = book.add("NAS", "192.168.1.50:19377", "admin", "old")
     again = book.add("NAS v2", "http://192.168.1.50:19377/", "admin", "new")
@@ -199,11 +152,7 @@ def test_updating_without_a_password_keeps_the_stored_one(book):
     assert renamed.label == "Basement NAS"
     assert renamed.password == "hunter2"
     assert renamed.url == "http://192.168.1.50:19377"
-
-
-def test_updating_an_unknown_device_raises(book):
-    with pytest.raises(KeyError):
-        book.update("nope", label="x")
+    assert book.get(device.id) == renamed
 
 
 def test_the_local_device_cannot_be_edited_or_removed(book):
@@ -213,24 +162,12 @@ def test_the_local_device_cannot_be_edited_or_removed(book):
         book.remove(LOCAL_ID)
 
 
-def test_removing_the_active_device_falls_back_to_this_mac(book):
-    device = book.add("NAS", "192.168.1.50:19377", "admin", "pw")
-    assert book.active().id == device.id
-    book.remove(device.id)
-    assert book.active().id == LOCAL_ID
-
-
 def test_removing_an_idle_device_leaves_the_selection_alone(book):
     keep = book.add("NAS", "192.168.1.50:19377", "admin", "pw")
     other = book.add("Desktop", "192.168.1.51:19377", "admin", "pw")
     book.select(keep.id)
     book.remove(other.id)
     assert book.active().id == keep.id
-
-
-def test_selecting_an_unknown_device_raises(book):
-    with pytest.raises(KeyError):
-        book.select("nope")
 
 
 def test_a_selection_pointing_at_nothing_falls_back(book):

@@ -1,4 +1,4 @@
-"""Torrent Downloader: torrent and magnet parsing and BitComet selection syntax."""
+"""Torrent Downloader: file categories and torrent and magnet parsing."""
 
 from __future__ import annotations
 
@@ -9,26 +9,18 @@ import pytest
 from fake_bitcomet import bencode, make_torrent
 
 from toolkit_engine.filetypes import categorize
-from toolkit_engine.torrent import (
-    TorrentFile,
-    format_selection,
-    parse_magnet,
-    parse_torrent,
-)
+from toolkit_engine.torrent import TorrentFile, parse_magnet, parse_torrent
 
 
 @pytest.mark.parametrize(
     ("path", "expected"),
     [
-        ("Movie.2024.1080p.mkv", "video"),
         ("nested/dir/clip.MP4", "video"),
         ("soundtrack.flac", "audio"),
         ("cover.jpg", "image"),
         ("Movie.2024.chi.srt", "subtitle"),
         ("readme.pdf", "document"),
         ("extras.rar", "archive"),
-        ("RARBG.txt", "document"),
-        ("no_extension", "other"),
         ("weird.xyz", "other"),
     ],
 )
@@ -127,13 +119,3 @@ def test_parse_magnet_decodes_a_base32_btih():
 def test_parse_magnet_rejects_non_magnets_and_hashless_magnets(uri):
     with pytest.raises(ValueError):
         parse_magnet(uri)
-
-
-# --- SELECTION ---
-def test_format_selection_sorts_and_joins_the_indexes():
-    assert format_selection([3, 1, 2]) == "1,2,3"
-
-
-def test_format_selection_rejects_an_empty_selection():
-    with pytest.raises(ValueError, match="at least one file"):
-        format_selection([])

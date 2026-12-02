@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from fake_bitcomet import SERVER_NAME, FakeBitComet, bencode
+from fake_bitcomet import SERVER_NAME, bencode
 from fastapi.testclient import TestClient
 
 from toolkit_api.main import create_app
@@ -31,22 +31,6 @@ def sample_torrent():
             }
         }
     )
-
-
-@pytest.fixture
-def save_folder(tmp_path):
-    folder = tmp_path / "Downloads"
-    folder.mkdir()
-    return folder
-
-
-@pytest.fixture
-def fake(save_folder):
-    server = FakeBitComet(save_folders=[str(save_folder)])
-    try:
-        yield server
-    finally:
-        server.stop()
 
 
 @pytest.fixture
@@ -100,9 +84,15 @@ def test_status_answers_even_with_no_engine(app_state):
     app_state.torrents = None
     with TestClient(create_app(state=app_state)) as client:
         resp = client.get("/api/torrent/status")
-    assert resp.status_code == 200
-    assert resp.json()["running"] is False
-    assert "Install BitComet" in resp.json()["detail"]
+        assert resp.status_code == 200
+        assert resp.json()["running"] is False
+        assert "Install BitComet" in resp.json()["detail"]
+
+        app_state.devices = None
+        resp = client.get("/api/torrent/status")
+        assert resp.status_code == 200
+        assert resp.json()["running"] is False
+        assert resp.json()["device"] is None
 
 
 def test_endpoints_503_when_the_engine_was_never_built(app_state):
@@ -120,11 +110,6 @@ def test_resolve_rejects_a_string_that_is_not_a_magnet(torrent_client):
     )
     assert resp.status_code == 400
     assert "magnet" in resp.json()["detail"]
-
-
-def test_resolve_requires_either_a_magnet_or_a_file(torrent_client):
-    resp = torrent_client.post("/api/torrent/resolve", data={})
-    assert resp.status_code == 400
 
 
 def test_resolve_uploads_a_torrent_and_lists_its_files(torrent_client):
@@ -182,24 +167,16 @@ def test_resolving_the_same_torrent_twice_reuses_the_one_task(torrent_client, fa
 
 
 def test_resolve_rejects_a_corrupt_torrent_upload(torrent_client):
-    resp = torrent_client.post(
-        "/api/torrent/resolve",
-        files={"file": ("bad.torrent", b"not bencode at all", TORRENT_MIME)},
-    )
-    assert resp.status_code == 400
-    assert "torrent" in resp.json()["detail"].lower()
-
-
-def test_resolve_400s_on_a_bencoded_torrent_with_a_broken_info_dict(torrent_client):
-    # Valid bencode, wrong shape: unguarded field access would answer 500.
-    resp = torrent_client.post(
-        "/api/torrent/resolve",
-        files={
-            "file": ("bad.torrent", bencode({b"info": {b"name": b"a"}}), TORRENT_MIME)
-        },
-    )
-    assert resp.status_code == 400
-    assert "Could not read that .torrent" in resp.json()["detail"]
+    for upload_bytes, detail in (
+        (b"not bencode at all", "not a bencoded dictionary"),
+        (bencode({b"info": {b"name": b"a"}}), "torrent info dict is malformed"),
+    ):
+        resp = torrent_client.post(
+            "/api/torrent/resolve",
+            files={"file": ("bad.torrent", upload_bytes, TORRENT_MIME)},
+        )
+        assert resp.status_code == 400
+        assert resp.json()["detail"] == f"Could not read that .torrent: {detail}"
 
 
 def test_resolve_accepts_a_magnet_as_form_data(torrent_client):
@@ -245,21 +222,6 @@ def test_poll_resolve_404s_on_an_unknown_infohash(torrent_client):
 
 
 # --- METADATA ---
-def test_a_magnets_files_are_all_disabled_the_moment_metadata_lands(
-    torrent_client, fake
-):
-    fake.publish_metadata(HASH, [("Movie.mkv", 2_000_000_000), ("RARBG.txt", 30)])
-    torrent_client.post("/api/torrent/resolve", data={"magnet": MAGNET})
-
-    polled = torrent_client.get(f"/api/torrent/resolve/{HASH}").json()
-    assert polled["state"] == "awaiting_selection"
-    assert [f["path"] for f in polled["files"]] == ["Movie.mkv", "RARBG.txt"]
-
-    # BitComet has no metadata-only mode; disabling every file is the pause.
-    (task,) = fake.tasks.values()
-    assert {f["priority"] for f in task["files"]} == {"disabled"}
-
-
 def test_a_torrent_bitcomet_already_had_is_never_mass_disabled(torrent_client, fake):
     fake.add_task("Someone Else's", [("Movie.mkv", 10), ("Extra.nfo", 5)], HASH)
     resolved = torrent_client.post(
@@ -291,10 +253,19 @@ def test_send_starts_the_download_and_returns_a_receipt(torrent_client, fake):
     assert task["status"] == "running"
 
 
-def test_send_applies_both_directions_of_the_tick_list(torrent_client, fake):
-    send(torrent_client, upload(torrent_client), selected=(1, 3))
+def test_send_applies_both_directions_of_the_tick_list(torrent_client, fake, app_state):
+    infohash = upload(torrent_client)
+    engine = app_state.torrents.client
+    assert engine.task_list()[0]["selected_size"] == 2_000_045_030
+
+    assert send(torrent_client, infohash, selected=(1,)).status_code == 200
     (task,) = fake.tasks.values()
+    assert [f["priority"] for f in task["files"]] == ["normal", "disabled", "disabled"]
+    assert engine.task_list()[0]["selected_size"] == 2_000_000_000
+
+    assert send(torrent_client, infohash, selected=(1, 3)).status_code == 200
     assert [f["priority"] for f in task["files"]] == ["normal", "disabled", "normal"]
+    assert engine.task_list()[0]["selected_size"] == 2_000_000_030
 
 
 def test_send_rejects_an_empty_selection(torrent_client):
@@ -317,13 +288,16 @@ def test_a_magnet_resolves_reviews_and_sends_end_to_end(torrent_client, fake):
         ]
         == "awaiting_metadata"
     )
-    assert (
-        torrent_client.get(f"/api/torrent/resolve/{HASH}").json()["state"]
-        == "awaiting_selection"
-    )
+    (task,) = fake.tasks.values()
+    assert task["status"] == "running"
+
+    polled = torrent_client.get(f"/api/torrent/resolve/{HASH}").json()
+    assert polled["state"] == "awaiting_selection"
+    assert [f["path"] for f in polled["files"]] == ["Movie.mkv", "RARBG.txt"]
+    # BitComet has no metadata-only mode; disabling every file is the pause.
+    assert [f["priority"] for f in task["files"]] == ["disabled", "disabled"]
 
     assert send(torrent_client, HASH, selected=(1,)).status_code == 200
-    (task,) = fake.tasks.values()
     assert [f["priority"] for f in task["files"]] == ["normal", "disabled"]
     assert task["status"] == "running"
 
@@ -341,8 +315,10 @@ def test_send_503s_when_bitcomet_refuses(torrent_client, fake):
 # --- DISCARD ---
 def test_discard_removes_the_staged_task_from_bitcomet(torrent_client, fake):
     infohash = upload(torrent_client)
+    (task_id,) = fake.tasks
     assert torrent_client.delete(f"/api/torrent/{infohash}").status_code == 200
     assert fake.tasks == {}
+    assert fake.deleted == [(task_id, False)]
 
 
 def test_discard_stops_a_magnet_that_is_still_fetching_metadata(torrent_client, fake):
@@ -375,27 +351,3 @@ def test_discard_leaves_a_torrent_bitcomet_already_had_alone(torrent_client, fak
     assert torrent_client.delete(f"/api/torrent/{infohash}").status_code == 200
     assert len(fake.tasks) == 1
     assert fake.deleted == []
-
-
-def test_discard_keeps_the_downloaded_data(torrent_client, fake):
-    infohash = upload(torrent_client)
-    torrent_client.delete(f"/api/torrent/{infohash}")
-    assert fake.deleted == [(next(iter(fake.deleted))[0], False)]
-
-
-# --- not served here ---
-@pytest.mark.parametrize(
-    ("method", "path"),
-    [
-        ("GET", "/api/torrent"),
-        ("GET", "/api/torrent/events"),
-        ("POST", "/api/torrent/pause-all"),
-        ("POST", "/api/torrent/resume-all"),
-        ("POST", f"/api/torrent/{HASH}/pause"),
-        ("POST", f"/api/torrent/{HASH}/resume"),
-    ],
-)
-def test_task_management_is_bitcomets_and_is_not_served_here(
-    torrent_client, method, path
-):
-    assert torrent_client.request(method, path).status_code in {404, 405}

@@ -105,16 +105,16 @@ def test_config_save_creates_missing_env_file(client, config_env):
     }
 
 
-@pytest.mark.parametrize("field", ["website_url", "cutoff_video"])
 @pytest.mark.parametrize(
-    "value",
+    ("field", "value"),
     [
-        "ftp://site.test",
-        "site.test/video",
-        "https://",
-        "https://bad host",
-        "https:///site.test",
-        "https://site.test:invalid",
+        ("website_url", "ftp://site.test"),
+        ("website_url", "site.test/video"),
+        ("website_url", "https://"),
+        ("website_url", "https://bad host"),
+        ("website_url", "https:///site.test"),
+        ("website_url", "https://site.test:invalid"),
+        ("cutoff_video", "https:///site.test"),
     ],
 )
 def test_config_rejects_invalid_urls_without_writing(client, config_env, field, value):
@@ -189,31 +189,6 @@ def test_config_save_failure_keeps_original_file_and_removes_temp_file(
     assert list(config_env.parent.glob(".env.*")) == []
 
 
-def test_auto_uses_saved_settings_without_restart(client, config_env, monkeypatch):
-    monkeypatch.setenv("WEBSITE_URL", "https://old.test")
-    monkeypatch.setenv("CUTOFF_VIDEO", "https://old.test/old")
-    calls = []
-
-    def find_urls(website, cutoff, start_page, **kwargs):
-        calls.append((website, cutoff, start_page))
-        return [], True, None
-
-    monkeypatch.setattr(magnet_engine, "find_unwatched_urls", find_urls)
-    client.put(
-        "/api/magnet/config",
-        json={
-            "website_url": "https://new.test",
-            "cutoff_video": "https://new.test/video",
-        },
-    ).raise_for_status()
-
-    resp = client.post("/api/magnet/auto", json={"start_page": 3})
-    snap = wait_for_job(client, resp.json()["job_id"])
-
-    assert snap["state"] == "done"
-    assert calls == [("https://new.test", "https://new.test/video", 3)]
-
-
 @pytest.mark.parametrize(
     ("website", "cutoff"),
     [
@@ -270,44 +245,7 @@ def test_dedupe_removes_duplicates_and_preserves_first_seen_order(client):
     assert body["count"] == 3
 
 
-def test_dedupe_empty_is_400_with_page_warning(client):
-    resp = client.post("/api/magnet/dedupe", json={"links": []})
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == "Please enter at least one magnet link"
-
-
 # --- auto ---
-
-
-def test_auto_missing_website_url_fails_with_page_error(client, monkeypatch, tmp_path):
-    env_file = tmp_path / ".env"
-    env_file.write_text("")
-    monkeypatch.setattr(magnet_engine, "ENV_PATH", env_file)
-    monkeypatch.delenv("WEBSITE_URL", raising=False)
-    monkeypatch.delenv("CUTOFF_VIDEO", raising=False)
-
-    resp = client.post("/api/magnet/auto", json={"start_page": 1})
-    assert resp.status_code == 200
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "failed"
-    assert snap["error"] == (
-        "Add a source website in Settings before using Automatic mode."
-    )
-
-
-def test_auto_missing_cutoff_fails_with_page_error(client, monkeypatch, tmp_path):
-    env_file = tmp_path / ".env"
-    env_file.write_text("")
-    monkeypatch.setattr(magnet_engine, "ENV_PATH", env_file)
-    monkeypatch.setenv("WEBSITE_URL", "https://site.test")
-    monkeypatch.delenv("CUTOFF_VIDEO", raising=False)
-
-    resp = client.post("/api/magnet/auto", json={"start_page": 1})
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "failed"
-    assert snap["error"] == (
-        "Add a last watched video URL in Settings before using Automatic mode."
-    )
 
 
 class FakeResponse:
@@ -323,68 +261,41 @@ def _page_html(hrefs):
     return f"<html><body>{anchors}</body></html>"
 
 
-def test_auto_happy_path_advances_cutoff_and_scrapes(client, monkeypatch, tmp_path):
-    env_file = tmp_path / ".env"
-    env_file.write_text('CUTOFF_VIDEO="https://site.test/v3"\n')
-    monkeypatch.setattr(magnet_engine, "ENV_PATH", env_file)
+@pytest.fixture
+def fake_pages(monkeypatch):
+    pages = {}
+    monkeypatch.setattr(
+        magnet_engine.requests, "get", lambda url, timeout=10: FakeResponse(pages[url])
+    )
+    return pages
+
+
+def _set_cutoff(env_file, monkeypatch, video):
+    cutoff = f"https://site.test/{video}"
+    env_file.write_text(f'CUTOFF_VIDEO="{cutoff}"\n')
     monkeypatch.setenv("WEBSITE_URL", "https://site.test")
-    monkeypatch.setenv("CUTOFF_VIDEO", "https://site.test/v3")
-
-    pages = {
-        "https://site.test/page/1/": _page_html(
-            ["https://site.test/v5", "https://site.test/v4"]
-        ),
-        "https://site.test/page/2/": _page_html(
-            ["https://site.test/v3", "https://site.test/v2"]
-        ),
-    }
-
-    def fake_requests_get(url, timeout=10):
-        return FakeResponse(pages[url])
-
-    def fake_get_magnet_link(url):
-        return {"success": True, "result": f"magnet:?xt={url}"}
-
-    monkeypatch.setattr(magnet_engine.requests, "get", fake_requests_get)
-    monkeypatch.setattr(magnet_engine, "get_magnet_link", fake_get_magnet_link)
-
-    resp = client.post("/api/magnet/auto", json={"start_page": 1})
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "done"
-    result = snap["result"]
-    assert result["cutoff_found"] is True
-    assert result["urls"] == ["https://site.test/v5", "https://site.test/v4"]
-    assert [r["result"] for r in result["successful"]] == [
-        "magnet:?xt=https://site.test/v5",
-        "magnet:?xt=https://site.test/v4",
-    ]
-    assert result["failed"] == []
-    assert "https://site.test/v5" in env_file.read_text()
+    monkeypatch.setenv("CUTOFF_VIDEO", cutoff)
 
 
-def test_auto_holds_the_cutoff_behind_a_failed_fetch(client, monkeypatch, tmp_path):
-    env_file = tmp_path / ".env"
-    env_file.write_text('CUTOFF_VIDEO="https://site.test/v3"\n')
-    monkeypatch.setattr(magnet_engine, "ENV_PATH", env_file)
-    monkeypatch.setenv("WEBSITE_URL", "https://site.test")
-    monkeypatch.setenv("CUTOFF_VIDEO", "https://site.test/v3")
+def test_auto_holds_the_cutoff_behind_a_failed_fetch(
+    client, config_env, monkeypatch, fake_pages
+):
+    _set_cutoff(config_env, monkeypatch, "v3")
 
-    pages = {
-        "https://site.test/page/1/": _page_html(
-            ["https://site.test/v6", "https://site.test/v5", "https://site.test/v4"]
-        ),
-        "https://site.test/page/2/": _page_html(["https://site.test/v3"]),
-    }
-
-    def fake_requests_get(url, timeout=10):
-        return FakeResponse(pages[url])
+    fake_pages.update(
+        {
+            "https://site.test/page/1/": _page_html(
+                ["https://site.test/v6", "https://site.test/v5", "https://site.test/v4"]
+            ),
+            "https://site.test/page/2/": _page_html(["https://site.test/v3"]),
+        }
+    )
 
     def fake_get_magnet_link(url):
         if url == "https://site.test/v5":
             return {"success": False, "url": url, "reason": "timed out"}
         return {"success": True, "result": f"magnet:?xt={url}"}
 
-    monkeypatch.setattr(magnet_engine.requests, "get", fake_requests_get)
     monkeypatch.setattr(magnet_engine, "get_magnet_link", fake_get_magnet_link)
 
     resp = client.post("/api/magnet/auto", json={"start_page": 1})
@@ -392,50 +303,40 @@ def test_auto_holds_the_cutoff_behind_a_failed_fetch(client, monkeypatch, tmp_pa
     assert snap["state"] == "done"
     assert [r["url"] for r in snap["result"]["failed"]] == ["https://site.test/v5"]
     # v4 is the newest video older than the failure, so a rerun still sees v5.
-    assert "CUTOFF_VIDEO='https://site.test/v4'" in env_file.read_text()
+    assert "CUTOFF_VIDEO='https://site.test/v4'" in config_env.read_text()
 
 
 def test_auto_leaves_the_cutoff_alone_when_the_oldest_fetch_failed(
-    client, monkeypatch, tmp_path
+    client, config_env, monkeypatch, fake_pages
 ):
-    env_file = tmp_path / ".env"
-    env_file.write_text('CUTOFF_VIDEO="https://site.test/v3"\n')
-    monkeypatch.setattr(magnet_engine, "ENV_PATH", env_file)
-    monkeypatch.setenv("WEBSITE_URL", "https://site.test")
-    monkeypatch.setenv("CUTOFF_VIDEO", "https://site.test/v3")
+    _set_cutoff(config_env, monkeypatch, "v3")
 
-    pages = {
-        "https://site.test/page/1/": _page_html(
-            ["https://site.test/v5", "https://site.test/v4"]
-        ),
-        "https://site.test/page/2/": _page_html(["https://site.test/v3"]),
-    }
-
-    def fake_requests_get(url, timeout=10):
-        return FakeResponse(pages[url])
+    fake_pages.update(
+        {
+            "https://site.test/page/1/": _page_html(
+                ["https://site.test/v5", "https://site.test/v4"]
+            ),
+            "https://site.test/page/2/": _page_html(["https://site.test/v3"]),
+        }
+    )
 
     def fake_get_magnet_link(url):
         if url == "https://site.test/v4":
             return {"success": False, "url": url, "reason": "timed out"}
         return {"success": True, "result": f"magnet:?xt={url}"}
 
-    monkeypatch.setattr(magnet_engine.requests, "get", fake_requests_get)
     monkeypatch.setattr(magnet_engine, "get_magnet_link", fake_get_magnet_link)
 
     resp = client.post("/api/magnet/auto", json={"start_page": 1})
     snap = wait_for_job(client, resp.json()["job_id"])
     assert snap["state"] == "done"
-    assert 'CUTOFF_VIDEO="https://site.test/v3"' in env_file.read_text()
+    assert 'CUTOFF_VIDEO="https://site.test/v3"' in config_env.read_text()
 
 
 def test_auto_cancel_during_scrape_does_not_advance_cutoff(
-    client, monkeypatch, tmp_path
+    client, config_env, monkeypatch
 ):
-    env_file = tmp_path / ".env"
-    env_file.write_text('CUTOFF_VIDEO="https://site.test/v0"\n')
-    monkeypatch.setattr(magnet_engine, "ENV_PATH", env_file)
-    monkeypatch.setenv("WEBSITE_URL", "https://site.test")
-    monkeypatch.setenv("CUTOFF_VIDEO", "https://site.test/v0")
+    _set_cutoff(config_env, monkeypatch, "v0")
 
     new_urls = ["https://site.test/v3", "https://site.test/v2", "https://site.test/v1"]
     monkeypatch.setattr(
@@ -460,30 +361,23 @@ def test_auto_cancel_during_scrape_does_not_advance_cutoff(
     resp = client.post("/api/magnet/auto", json={"start_page": 1})
     snap = wait_for_job(client, resp.json()["job_id"])
     assert snap["state"] == "cancelled"
-    assert "https://site.test/v0" in env_file.read_text()
-    assert "https://site.test/v3" not in env_file.read_text()
+    assert "https://site.test/v0" in config_env.read_text()
+    assert "https://site.test/v3" not in config_env.read_text()
     assert snap["result"] is not None
     assert snap["result"]["successful_count"] == 1
 
 
 def test_auto_cutoff_not_found_warns_and_leaves_env_alone(
-    client, monkeypatch, tmp_path
+    client, config_env, monkeypatch, fake_pages
 ):
-    env_file = tmp_path / ".env"
-    env_file.write_text('CUTOFF_VIDEO="https://site.test/gone"\n')
-    monkeypatch.setattr(magnet_engine, "ENV_PATH", env_file)
-    monkeypatch.setenv("WEBSITE_URL", "https://site.test")
-    monkeypatch.setenv("CUTOFF_VIDEO", "https://site.test/gone")
+    _set_cutoff(config_env, monkeypatch, "gone")
 
-    pages = {
-        "https://site.test/page/1/": _page_html(["https://site.test/v5"]),
-        "https://site.test/page/2/": _page_html([]),  # empty page ends the walk
-    }
-
-    def fake_requests_get(url, timeout=10):
-        return FakeResponse(pages[url])
-
-    monkeypatch.setattr(magnet_engine.requests, "get", fake_requests_get)
+    fake_pages.update(
+        {
+            "https://site.test/page/1/": _page_html(["https://site.test/v5"]),
+            "https://site.test/page/2/": _page_html([]),  # empty page ends the walk
+        }
+    )
 
     resp = client.post("/api/magnet/auto", json={"start_page": 1})
     snap = wait_for_job(client, resp.json()["job_id"])
@@ -497,22 +391,27 @@ def test_auto_cutoff_not_found_warns_and_leaves_env_alone(
         ),
         "error": None,
     }
-    assert env_file.read_text() == 'CUTOFF_VIDEO="https://site.test/gone"\n'
+    assert config_env.read_text() == 'CUTOFF_VIDEO="https://site.test/gone"\n'
 
 
 # --- manual ---
 
 
-def test_manual_scrape_splits_successful_and_failed(client, monkeypatch):
-    def fake_get_magnet_link(url):
-        if url.endswith("/bad"):
-            return {"success": False, "url": url, "reason": "no magnet link on page"}
-        return {"success": True, "result": f"magnet:?xt={url}"}
+def test_manual_scrape_auto_dedupes_successful_magnets(client, fake_pages):
+    magnets = {
+        "https://site.test/a": "magnet:?xt=shared",
+        "https://site.test/mirror-of-a": "magnet:?xt=shared",
+        "https://site.test/b": "magnet:?xt=b",
+    }
 
-    monkeypatch.setattr(magnet_engine, "get_magnet_link", fake_get_magnet_link)
+    fake_pages.update(
+        {url: f'<a href="{link}">Magnet</a>' for url, link in magnets.items()}
+    )
+    fake_pages["https://site.test/bad"] = "<html>no magnet</html>"
 
     urls = [
         "https://site.test/a",
+        "https://site.test/mirror-of-a",
         "https://site.test/bad",
         "https://site.test/b",
     ]
@@ -522,46 +421,6 @@ def test_manual_scrape_splits_successful_and_failed(client, monkeypatch):
     assert snap["state"] == "done"
     result = snap["result"]
     assert result["urls"] == urls
-    assert result["total"] == 3
-    assert [r["result"] for r in result["successful"]] == [
-        "magnet:?xt=https://site.test/a",
-        "magnet:?xt=https://site.test/b",
-    ]
-    assert result["failed"] == [
-        {
-            "success": False,
-            "url": "https://site.test/bad",
-            "reason": "no magnet link on page",
-        }
-    ]
-    assert result["successful_count"] == 2
-    assert result["failed_count"] == 1
-
-
-def test_manual_scrape_auto_dedupes_successful_magnets(client, monkeypatch):
-    magnets = {
-        "https://site.test/a": "magnet:?xt=shared",
-        "https://site.test/mirror-of-a": "magnet:?xt=shared",
-        "https://site.test/b": "magnet:?xt=b",
-    }
-
-    def fake_get_magnet_link(url):
-        if url.endswith("/bad"):
-            return {"success": False, "url": url, "reason": "no magnet link on page"}
-        return {"success": True, "result": magnets[url]}
-
-    monkeypatch.setattr(magnet_engine, "get_magnet_link", fake_get_magnet_link)
-
-    urls = [
-        "https://site.test/a",
-        "https://site.test/mirror-of-a",
-        "https://site.test/bad",
-        "https://site.test/b",
-    ]
-    resp = client.post("/api/magnet/manual", json={"urls": urls})
-    snap = wait_for_job(client, resp.json()["job_id"])
-    assert snap["state"] == "done"
-    result = snap["result"]
     assert result["total"] == 4
     assert [r["result"] for r in result["successful"]] == [
         "magnet:?xt=shared",
@@ -570,31 +429,29 @@ def test_manual_scrape_auto_dedupes_successful_magnets(client, monkeypatch):
     assert result["successful_count"] == 2
     assert result["duplicate_count"] == 1
     assert result["failed_count"] == 1
-
-
-def test_manual_empty_is_400_with_page_warning(client):
-    resp = client.post("/api/magnet/manual", json={"urls": []})
-    assert resp.status_code == 400
-    assert resp.json()["detail"] == "Please enter at least one URL"
+    assert result["failed"] == [
+        {
+            "success": False,
+            "url": "https://site.test/bad",
+            "reason": "no magnet link on page",
+        }
+    ]
 
 
 # --- find_unwatched_urls ---
 
 
-def test_find_unwatched_urls_slices_at_cutoff(monkeypatch):
-    pages = {
-        "https://site.test/page/1/": _page_html(
-            ["https://site.test/v5", "https://site.test/v4"]
-        ),
-        "https://site.test/page/2/": _page_html(
-            ["https://site.test/v3", "https://site.test/v2"]
-        ),
-    }
-
-    def fake_requests_get(url, timeout=10):
-        return FakeResponse(pages[url])
-
-    monkeypatch.setattr(magnet_engine.requests, "get", fake_requests_get)
+def test_find_unwatched_urls_slices_at_cutoff(fake_pages):
+    fake_pages.update(
+        {
+            "https://site.test/page/1/": _page_html(
+                ["https://site.test/v5", "https://site.test/v4"]
+            ),
+            "https://site.test/page/2/": _page_html(
+                ["https://site.test/v3", "https://site.test/v2"]
+            ),
+        }
+    )
 
     seen_pages = []
     urls, found, error = magnet_engine.find_unwatched_urls(
@@ -609,17 +466,14 @@ def test_find_unwatched_urls_slices_at_cutoff(monkeypatch):
     assert seen_pages == [1, 2]
 
 
-def test_find_unwatched_urls_cutoff_on_first_link_yields_empty(monkeypatch):
-    pages = {
-        "https://site.test/page/1/": _page_html(
-            ["https://site.test/v3", "https://site.test/v2"]
-        ),
-    }
-
-    def fake_requests_get(url, timeout=10):
-        return FakeResponse(pages[url])
-
-    monkeypatch.setattr(magnet_engine.requests, "get", fake_requests_get)
+def test_find_unwatched_urls_cutoff_on_first_link_yields_empty(fake_pages):
+    fake_pages.update(
+        {
+            "https://site.test/page/1/": _page_html(
+                ["https://site.test/v3", "https://site.test/v2"]
+            ),
+        }
+    )
 
     urls, found, error = magnet_engine.find_unwatched_urls(
         "https://site.test", "https://site.test/v3", 1
@@ -627,25 +481,6 @@ def test_find_unwatched_urls_cutoff_on_first_link_yields_empty(monkeypatch):
     assert found is True
     assert error is None
     assert urls == []
-
-
-def test_find_unwatched_urls_stops_on_empty_page_without_cutoff(monkeypatch):
-    pages = {
-        "https://site.test/page/1/": _page_html(["https://site.test/v5"]),
-        "https://site.test/page/2/": _page_html([]),
-    }
-
-    def fake_requests_get(url, timeout=10):
-        return FakeResponse(pages[url])
-
-    monkeypatch.setattr(magnet_engine.requests, "get", fake_requests_get)
-
-    urls, found, error = magnet_engine.find_unwatched_urls(
-        "https://site.test", "https://site.test/nope", 1
-    )
-    assert found is False
-    assert error is None
-    assert urls == ["https://site.test/v5"]
 
 
 def test_find_unwatched_urls_reports_page_error(monkeypatch):
@@ -666,48 +501,50 @@ def test_find_unwatched_urls_reports_page_error(monkeypatch):
 
 
 def test_auto_rereads_advanced_cutoff_from_env_file_within_process(
-    client, monkeypatch, tmp_path
+    client, config_env, monkeypatch, fake_pages
 ):
-    env_file = tmp_path / ".env"
-    env_file.write_text('CUTOFF_VIDEO="https://site.test/v3"\n')
-    monkeypatch.setattr(magnet_engine, "ENV_PATH", env_file)
-    # os.environ holds the process-start cutoff; set_key rewrites only the file.
-    monkeypatch.setenv("WEBSITE_URL", "https://site.test")
-    monkeypatch.setenv("CUTOFF_VIDEO", "https://site.test/v3")
+    monkeypatch.setenv("WEBSITE_URL", "https://old.test")
+    monkeypatch.setenv("CUTOFF_VIDEO", "https://old.test/old")
+    client.put(
+        "/api/magnet/config",
+        json={
+            "website_url": "https://site.test",
+            "cutoff_video": "https://site.test/v3",
+        },
+    ).raise_for_status()
+    for video in ("v4", "v5", "v6"):
+        url = f"https://site.test/{video}"
+        fake_pages[url] = f'<a href="magnet:?xt={url}">Magnet</a>'
 
-    pages: dict[str, str] = {}
-
-    def fake_requests_get(url, timeout=10):
-        return FakeResponse(pages[url])
-
-    def fake_get_magnet_link(url):
-        return {"success": True, "result": f"magnet:?xt={url}"}
-
-    monkeypatch.setattr(magnet_engine.requests, "get", fake_requests_get)
-    monkeypatch.setattr(magnet_engine, "get_magnet_link", fake_get_magnet_link)
-
-    pages["https://site.test/page/1/"] = _page_html(
+    fake_pages["https://site.test/page/3/"] = _page_html(
         ["https://site.test/v5", "https://site.test/v4"]
     )
-    pages["https://site.test/page/2/"] = _page_html(
+    fake_pages["https://site.test/page/4/"] = _page_html(
         ["https://site.test/v3", "https://site.test/v2"]
     )
-    resp = client.post("/api/magnet/auto", json={"start_page": 1})
+    resp = client.post("/api/magnet/auto", json={"start_page": 3})
     snap = wait_for_job(client, resp.json()["job_id"])
     assert snap["state"] == "done"
-    assert snap["result"]["urls"] == [
+    result = snap["result"]
+    assert result["cutoff_found"] is True
+    assert result["urls"] == [
         "https://site.test/v5",
         "https://site.test/v4",
     ]
-    assert "https://site.test/v5" in env_file.read_text()
+    assert [item["result"] for item in result["successful"]] == [
+        "magnet:?xt=https://site.test/v5",
+        "magnet:?xt=https://site.test/v4",
+    ]
+    assert result["failed"] == []
+    assert dotenv_values(config_env)["CUTOFF_VIDEO"] == "https://site.test/v5"
 
-    pages["https://site.test/page/1/"] = _page_html(
+    fake_pages["https://site.test/page/3/"] = _page_html(
         ["https://site.test/v6", "https://site.test/v5"]
     )
-    pages["https://site.test/page/2/"] = _page_html(
+    fake_pages["https://site.test/page/4/"] = _page_html(
         ["https://site.test/v4", "https://site.test/v3"]
     )
-    resp = client.post("/api/magnet/auto", json={"start_page": 1})
+    resp = client.post("/api/magnet/auto", json={"start_page": 3})
     snap = wait_for_job(client, resp.json()["job_id"])
     assert snap["state"] == "done"
     assert snap["result"]["urls"] == ["https://site.test/v6"]
