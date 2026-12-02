@@ -1507,7 +1507,10 @@ def test_scan_and_apply_refuse_to_run_on_the_same_folder(client, tmp_path, monke
     from toolkit_api.routers.depsync import _exclusive_root
 
     root = _monorepo(tmp_path)
+    paths = [root / "backend/pyproject.toml", root / "frontend/package.json"]
+    originals = [path.read_bytes() for path in paths]
     _fake_syncs(monkeypatch)
+    _fake_locks(monkeypatch)
     with _exclusive_root(str(root.resolve())):
         started = client.post("/api/deps/scan", json={"folder": str(root)})
         assert started.status_code == 200
@@ -1518,3 +1521,11 @@ def test_scan_and_apply_refuse_to_run_on_the_same_folder(client, tmp_path, monke
             "/api/deps/apply", json={"folder": str(root), "commit": False}
         )
         assert busy.status_code == 409
+
+        started = client.post(
+            "/api/deps/apply/start", json={"folder": str(root), "commit": False}
+        )
+        assert started.status_code == 200
+        snap = _wait(client, started.json()["job_id"])
+        assert snap["state"] == "failed" and "already running" in snap["error"], snap
+    assert [path.read_bytes() for path in paths] == originals

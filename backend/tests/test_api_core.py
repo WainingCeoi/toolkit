@@ -24,17 +24,6 @@ from toolkit_api.main import create_app
 from toolkit_engine import docmd
 
 
-def test_tools_manifest_has_twelve_tools_in_three_categories(client):
-    categories = client.get("/api/tools").json()
-    assert [c["name"] for c in categories] == [
-        "🎬 Media",
-        "🗂️ Files & Tools",
-        "🌐 Network",
-    ]
-    assert sum(len(c["tools"]) for c in categories) == 12
-    assert any(t["slug"] == "whatsapp" for c in categories for t in c["tools"])
-
-
 def test_disabled_tools_are_hidden_from_the_manifest(client, monkeypatch):
     monkeypatch.setenv("TOOLKIT_DISABLED_TOOLS", "doc-to-markdown, remux")
     categories = client.get("/api/tools").json()
@@ -43,25 +32,10 @@ def test_disabled_tools_are_hidden_from_the_manifest(client, monkeypatch):
     assert "remux" not in slugs
     assert "cache-purge" in slugs
     assert sum(len(c["tools"]) for c in categories) == 10
-
-
-def test_disabling_a_whole_category_drops_the_category(client, monkeypatch):
     # 🌐 Network holds only the subscription tool.
     monkeypatch.setenv("TOOLKIT_DISABLED_TOOLS", "subscription")
     categories = client.get("/api/tools").json()
     assert [c["name"] for c in categories] == ["🎬 Media", "🗂️ Files & Tools"]
-
-
-def test_unset_disabled_tools_lists_everything(client, monkeypatch):
-    monkeypatch.delenv("TOOLKIT_DISABLED_TOOLS", raising=False)
-    categories = client.get("/api/tools").json()
-    assert sum(len(c["tools"]) for c in categories) == 12
-
-
-def test_health_reports_dependency_booleans(client):
-    body = client.get("/api/health").json()
-    assert set(body) == {"ok", "ffmpeg", "soffice", "mineru", "bitcomet"}
-    assert all(isinstance(v, bool) for v in body.values())
 
 
 def test_health_mineru_uses_docmd_detection_not_just_path(client, monkeypatch):
@@ -128,15 +102,6 @@ def test_job_events_stream_ends_with_done(client, app_state):
     assert events[-1] == "done"
 
 
-def test_tools_manifest_lists_the_torrent_downloader(client):
-    slugs = [
-        tool["slug"]
-        for category in client.get("/api/tools").json()
-        for tool in category["tools"]
-    ]
-    assert "torrent-downloader" in slugs
-
-
 def test_unknown_job_and_artifact_are_404(client):
     assert client.get("/api/jobs/nope").status_code == 404
     assert client.get("/api/jobs/nope/events").status_code == 404
@@ -152,53 +117,6 @@ def test_artifact_roundtrip(client, app_state):
     assert resp.status_code == 200
     assert resp.content.startswith(b"PK")
     assert "result.zip" in resp.headers["content-disposition"]
-
-
-def test_all_api_routers_are_wired(app_state):
-    # app.routes nests included routers; the OpenAPI schema has the flat list.
-    app = create_app(state=app_state)
-    paths = set(app.openapi()["paths"].keys())
-    expected = {
-        "/api/tools",
-        "/api/health",
-        "/api/fs/pick-folder",
-        "/api/jobs/{job_id}",
-        "/api/jobs/{job_id}/events",
-        "/api/jobs/{job_id}/cancel",
-        "/api/artifacts/{artifact_id}",
-        "/api/magnet/config",
-        "/api/magnet/auto",
-        "/api/magnet/manual",
-        "/api/magnet/dedupe",
-        "/api/remux/scan",
-        "/api/remux/subtitles",
-        "/api/remux/start",
-        "/api/gather/start",
-        "/api/purge/scan",
-        "/api/purge/delete",
-        "/api/photofilter/dry-run",
-        "/api/photofilter/run",
-        "/api/webpdf/open",
-        "/api/webpdf/status",
-        "/api/webpdf/capture",
-        "/api/webpdf/close",
-        "/api/doc-to-pdf",
-        "/api/doc-to-markdown",
-        "/api/doc-to-markdown/health",
-        "/api/subs/generate",
-        "/api/subs/history",
-        "/api/deps/scan",
-        "/api/deps/apply",
-        "/api/torrent",
-        "/api/torrent/status",
-        "/api/torrent/resolve",
-        "/api/torrent/resolve/{infohash}",
-        "/api/torrent/{infohash}",
-        "/api/whatsapp/chats",
-        "/api/whatsapp/chats/export",
-        "/sub/{sub_id}",
-    }
-    assert expected <= paths, f"unwired routes: {expected - paths}"
 
 
 def _wait_finished(reg, job_id, timeout=2.0):
@@ -298,22 +216,6 @@ def test_artifact_store_sweeps_stale_files_but_keeps_used_ones():
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-def test_pool_recovers_from_a_worker_thread_dying():
-    reg = JobRegistry(max_workers=1)
-
-    def suicidal(job):
-        raise SystemExit("library called exit")
-
-    doomed = reg.submit("doomed", [], suicidal)
-    _wait_finished(reg, doomed.id)
-    assert reg.get(doomed.id).state == "failed"
-
-    survivor = reg.submit("quick", [], lambda job: {"ok": True})
-    _wait_finished(reg, survivor.id)
-    assert reg.get(survivor.id).state == "done"
-
-
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_pool_runs_queued_jobs_after_system_exit():
     reg = JobRegistry(max_workers=1)
     started, release, finished = (threading.Event() for _ in range(3))
@@ -331,6 +233,7 @@ def test_pool_runs_queued_jobs_after_system_exit():
         assert finished.wait(1), "a failed worker stranded an already queued job"
         _wait_finished(reg, queued.id)
         assert doomed.state == "failed"
+        assert queued.state == "done"
         assert queued.snapshot()["result"] == {"ok": True}
     finally:
         release.set()

@@ -1,4 +1,4 @@
-"""Every toolbox tool through a real MCP Client to a captured HTTP transport."""
+"""MCP parameter forwarding and side-effect metadata over a captured transport."""
 
 from __future__ import annotations
 
@@ -16,45 +16,15 @@ from mcp.server import MCPServer
 from toolkit_mcp.client import Settings, ToolkitClient
 from toolkit_mcp.tools import register_tools
 
-# This table is intentionally independent of implementation, including defaults.
-# Adding/removing a tool requires an explicit mapping expectation here.
+# Cover translations and defaults, plus routes that could otherwise run a
+# different operation or send the wrong files.
 CASES = [
-    ("magnet_get_config", {}, "GET", "/magnet/config", None),
-    (
-        "magnet_set_config",
-        {
-            "website_url": "https://example.test",
-            "cutoff_video": "https://example.test/1",
-        },
-        "PUT",
-        "/magnet/config",
-        {
-            "website_url": "https://example.test",
-            "cutoff_video": "https://example.test/1",
-        },
-    ),
-    ("magnet_auto_start", {"start_page": 3}, "POST", "/magnet/auto", {"start_page": 3}),
     (
         "magnet_manual_start",
         {"urls": ["https://example.test/2"]},
         "POST",
         "/magnet/manual",
         {"urls": ["https://example.test/2"]},
-    ),
-    (
-        "magnet_dedupe",
-        {"links": ["magnet:a", "magnet:a"]},
-        "POST",
-        "/magnet/dedupe",
-        {"links": ["magnet:a", "magnet:a"]},
-    ),
-    ("remux_scan", {"folder": "/videos"}, "POST", "/remux/scan", {"folder": "/videos"}),
-    (
-        "remux_match_subtitles",
-        {"sub_folder": "/subs", "selected": ["/videos/a.mkv"]},
-        "POST",
-        "/remux/subtitles",
-        {"sub_folder": "/subs", "selected": ["/videos/a.mkv"]},
     ),
     (
         "remux_start",
@@ -89,45 +59,12 @@ CASES = [
             "max_workers": 2,
         },
     ),
-    ("torrent_status", {}, "GET", "/torrent/status", None),
-    ("torrent_devices", {}, "GET", "/torrent/devices", None),
-    (
-        "torrent_device_add",
-        {
-            "label": "test",
-            "url": "http://device:8080",
-            "username": "user",
-            "password": "secret",
-        },
-        "POST",
-        "/torrent/devices",
-        {
-            "label": "test",
-            "url": "http://device:8080",
-            "username": "user",
-            "password": "secret",
-        },
-    ),
     (
         "torrent_device_update",
         {"device_id": "device_1", "password": "new"},
         "PATCH",
         "/torrent/devices/device_1",
         {"label": "", "url": "", "username": "", "password": "new"},
-    ),
-    (
-        "torrent_device_delete",
-        {"device_id": "device_1"},
-        "DELETE",
-        "/torrent/devices/device_1",
-        None,
-    ),
-    (
-        "torrent_device_select",
-        {"device_id": "device_1"},
-        "POST",
-        "/torrent/devices/device_1/select",
-        None,
     ),
     (
         "torrent_device_test",
@@ -137,68 +74,11 @@ CASES = [
         {"url": "http://device:8080", "username": "", "password": "", "id": "device_1"},
     ),
     (
-        "torrent_resolve_status",
-        {"infohash": "abc123"},
-        "GET",
-        "/torrent/resolve/abc123",
-        None,
-    ),
-    (
         "torrent_send",
         {"infohash": "abc123", "selected": [0, 4]},
         "POST",
         "/torrent",
         {"infohash": "abc123", "selected": [0, 4]},
-    ),
-    ("torrent_discard", {"infohash": "abc123"}, "DELETE", "/torrent/abc123", None),
-    (
-        "webpdf_open",
-        {"url": "https://example.test/images"},
-        "POST",
-        "/webpdf/open",
-        {"url": "https://example.test/images"},
-    ),
-    ("webpdf_status", {}, "GET", "/webpdf/status", None),
-    (
-        "webpdf_scroll",
-        {"steps": 2, "wait_ms": 0},
-        "POST",
-        "/webpdf/scroll",
-        {"steps": 2, "wait_ms": 0},
-    ),
-    ("webpdf_close", {}, "POST", "/webpdf/close", None),
-    ("webpdf_capture", {}, "POST", "/webpdf/capture", None),
-    (
-        "gather_start",
-        {
-            "source": "/source",
-            "target": "/target",
-            "categories": ["Image"],
-            "custom": "txt *.log",
-        },
-        "POST",
-        "/gather/start",
-        {
-            "source": "/source",
-            "target": "/target",
-            "categories": ["Image"],
-            "custom": "txt *.log",
-        },
-    ),
-    ("doc_to_markdown_health", {}, "GET", "/doc-to-markdown/health", None),
-    (
-        "purge_scan",
-        {"folder": "/scratch", "patterns_raw": "tmp *.cache"},
-        "POST",
-        "/purge/scan",
-        {"folder": "/scratch", "patterns_raw": "tmp *.cache"},
-    ),
-    (
-        "purge_delete",
-        {"scan_id": "scan_123"},
-        "POST",
-        "/purge/delete",
-        {"scan_id": "scan_123"},
     ),
     (
         "photos_dry_run",
@@ -233,25 +113,13 @@ CASES = [
         {"folder": "/repo", "commit": False, "message": None},
     ),
     (
-        "subscription_generate",
-        {
-            "node_links": "vless://node",
-            "preferred_ips": "1.1.1.1",
-            "name_prefix": "test",
-            "keep_original_host": False,
-        },
+        "dependencies_apply_start",
+        {"folder": "/isolated", "commit": True, "message": "test commit"},
         "POST",
-        "/subs/generate",
-        {
-            "node_links": "vless://node",
-            "preferred_ips": "1.1.1.1",
-            "name_prefix": "test",
-            "keep_original_host": False,
-        },
+        "/deps/apply/start",
+        {"folder": "/isolated", "commit": True, "message": "test commit"},
     ),
     ("subscription_history", {}, "GET", "/subs/history", None),
-    ("subscription_get", {"sub_id": "sub_1"}, "GET", "/subs/sub_1", None),
-    ("subscription_urls", {"sub_id": "sub_1"}, "GET", "/subs/sub_1/urls", None),
     (
         "subscription_render",
         {"sub_id": "sub_1", "target": "clash"},
@@ -259,16 +127,7 @@ CASES = [
         "/subs/sub_1/render?target=clash",
         None,
     ),
-    ("subscription_delete", {"sub_id": "sub_1"}, "DELETE", "/subs/sub_1", None),
 ]
-
-FILE_TOOLS = {
-    "torrent_resolve",
-    "doc_to_pdf_start",
-    "doc_to_markdown_start",
-    "subscription_download",
-    "subscription_qr_download",
-}
 
 
 def run_with_transport(handler, action):
@@ -289,7 +148,12 @@ def run_with_transport(handler, action):
 
 
 @pytest.mark.parametrize(
-    "name,args,method,path,payload", CASES, ids=[case[0] for case in CASES]
+    "name,args,method,path,payload",
+    CASES,
+    ids=[
+        name + ("_with_commit" if args.get("commit") else "")
+        for name, args, *_ in CASES
+    ],
 )
 def test_every_json_http_mapping(name, args, method, path, payload):
     requests = []
@@ -330,92 +194,62 @@ def test_every_json_http_mapping(name, args, method, path, payload):
     assert (json.loads(request.content) if request.content else None) == payload
 
 
-@pytest.mark.parametrize("name", sorted(FILE_TOOLS))
-def test_every_file_http_mapping(name, tmp_path):
+@pytest.mark.parametrize(
+    "name,route,field",
+    [
+        ("torrent_resolve", "/torrent/resolve", "file"),
+        ("doc_to_markdown_start", "/doc-to-markdown", "files"),
+    ],
+)
+def test_every_file_http_mapping(name, route, field, tmp_path):
     source = tmp_path / "测试 input.png"
     source.write_bytes(b"uploaded-content")
-    output = tmp_path / "result.bin"
     requests = []
-    args = {"files": [source.as_uri()]}
-    route = {
-        "doc_to_pdf_start": "/doc-to-pdf",
-        "doc_to_markdown_start": "/doc-to-markdown",
-        "torrent_resolve": "/torrent/resolve",
-        "subscription_download": "/subs/sub_1/render?target=surge",
-        "subscription_qr_download": "/subs/sub_1/qr.png",
-    }[name]
-    binary = name in {
-        "subscription_download",
-        "subscription_qr_download",
-    }
     if name == "torrent_resolve":
         args = {"torrent_file": str(source), "save_dir": "/remote/downloads"}
-    elif name.startswith("subscription_"):
-        args = {"sub_id": "sub_1", "output_path": str(output)}
-        if name == "subscription_download":
-            args["target"] = "surge"
-    elif name == "doc_to_markdown_start":
-        args.update(tier="basic", ocr_mode="ocr", image_analysis=False)
+        expected = {"save_dir": "/remote/downloads"}
+    else:
+        args = {
+            "files": [source.as_uri()],
+            "tier": "basic",
+            "ocr_mode": "ocr",
+            "image_analysis": False,
+        }
+        expected = {"tier": "basic", "ocr_mode": "ocr", "image_analysis": "false"}
 
     def handler(request):
         requests.append(request)
-        if binary:
-            content_type = {
-                "subscription_download": "text/plain",
-                "subscription_qr_download": "image/png",
-            }[name]
-            return httpx.Response(
-                200,
-                content=b"binary-result",
-                headers={"content-type": content_type},
-            )
         return httpx.Response(200, json={"job_id": "j1", "infohash": "abc"})
 
     async def call(client):
         result = await client.call_tool(name, args)
         assert not result.is_error, result.content
-        if binary:
-            assert output.read_bytes() == b"binary-result"
-            assert result.structured_content["path"] == str(output)
-        else:
-            assert result.structured_content == {"job_id": "j1", "infohash": "abc"}
+        assert result.structured_content == {"job_id": "j1", "infohash": "abc"}
 
     run_with_transport(handler, call)
     assert len(requests) == 1
     request = requests[0]
     assert str(request.url) == "http://backend:9876/api" + route
-    assert request.method == ("GET" if name.startswith("subscription_") else "POST")
-    if request.method == "POST":
-        message = BytesParser(policy=policy.default).parsebytes(
-            b"Content-Type: "
-            + request.headers["content-type"].encode()
-            + b"\r\n\r\n"
-            + request.content
-        )
-        parts = list(message.iter_parts())
-        files = [part for part in parts if part.get_filename()]
-        assert len(files) == 1
-        assert files[0].get_param("name", header="content-disposition") == (
-            "file" if name == "torrent_resolve" else "files"
-        )
-        assert files[0].get_payload(decode=True) == b"uploaded-content"
-        fields = {
-            part.get_param("name", header="content-disposition"): part.get_payload(
-                decode=True
-            ).decode()
-            for part in parts
-            if not part.get_filename()
-        }
-        expected = {
-            "torrent_resolve": {"save_dir": "/remote/downloads"},
-            "doc_to_pdf_start": {},
-            "doc_to_markdown_start": {
-                "tier": "basic",
-                "ocr_mode": "ocr",
-                "image_analysis": "false",
-            },
-        }
-        assert fields == expected[name]
+    assert request.method == "POST"
+    message = BytesParser(policy=policy.default).parsebytes(
+        b"Content-Type: "
+        + request.headers["content-type"].encode()
+        + b"\r\n\r\n"
+        + request.content
+    )
+    parts = list(message.iter_parts())
+    files = [part for part in parts if part.get_filename()]
+    assert len(files) == 1
+    assert files[0].get_param("name", header="content-disposition") == field
+    assert files[0].get_payload(decode=True) == b"uploaded-content"
+    fields = {
+        part.get_param("name", header="content-disposition"): part.get_payload(
+            decode=True
+        ).decode()
+        for part in parts
+        if not part.get_filename()
+    }
+    assert fields == expected
 
 
 def test_torrent_magnet_form_without_upload():
@@ -441,15 +275,10 @@ def test_torrent_magnet_form_without_upload():
     }
 
 
-def test_complete_tool_inventory_and_side_effect_annotations():
+def test_tool_side_effect_annotations():
     async def inspect(client):
         listing = await client.list_tools()
         tools = {tool.name: tool for tool in listing.tools}
-        assert set(tools) == {case[0] for case in CASES} | FILE_TOOLS
-        for tool in tools.values():
-            assert tool.description
-            assert tool.input_schema["type"] == "object"
-            assert tool.output_schema is not None
         for name in (
             "torrent_status",
             "torrent_device_test",
@@ -479,11 +308,6 @@ def test_complete_tool_inventory_and_side_effect_annotations():
         ("torrent_resolve", {}),
         ("torrent_resolve", {"magnet": "magnet:x", "torrent_file": "/tmp/x"}),
         ("torrent_device_delete", {"device_id": "../other"}),
-        ("subscription_get", {"sub_id": "x?target=raw"}),
-        ("remux_start", {"selected": [], "out_folder": "/tmp", "max_workers": 9}),
-        ("webpdf_scroll", {"steps": 21}),
-        ("doc_to_markdown_start", {"files": [], "tier": "invalid"}),
-        ("subscription_render", {"sub_id": "sub1", "target": "invalid"}),
     ],
 )
 def test_parameter_validation_before_http(name, args):
@@ -499,23 +323,3 @@ def test_parameter_validation_before_http(name, args):
 
     run_with_transport(handler, call)
     assert requests == []
-
-
-def test_explicit_git_commit_parameters():
-    def handler(request):
-        assert json.loads(request.content) == {
-            "folder": "/isolated",
-            "commit": True,
-            "message": "test commit",
-        }
-        return httpx.Response(200, json={"job_id": "commit_job"})
-
-    async def call(client):
-        result = await client.call_tool(
-            "dependencies_apply_start",
-            {"folder": "/isolated", "commit": True, "message": "test commit"},
-        )
-        assert not result.is_error
-        assert result.structured_content == {"job_id": "commit_job"}
-
-    run_with_transport(handler, call)

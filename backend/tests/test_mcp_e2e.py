@@ -123,7 +123,14 @@ def inspect_pdf(path):
     return json.loads(result.stdout)
 
 
-def test_stdio_discovery_and_errors(tcp_api):
+def test_stdio_gather_purge_and_shared_job_state(tcp_api, tmp_path):
+    source = tmp_path / "source"
+    nested = source / "nested"
+    nested.mkdir(parents=True)
+    (nested / "sample.txt").write_text("isolated move input")
+    (nested / "keep.bin").write_bytes(b"keep")
+    target = tmp_path / "target"
+
     async def exercise():
         async with stdio_client(tcp_api) as client:
             tools = (await client.list_tools()).tools
@@ -135,19 +142,6 @@ def test_stdio_discovery_and_errors(tcp_api):
             deduped = await call(client, "magnet_dedupe", links=["a", "a", "b"])
             assert deduped == {"unique": ["a", "b"], "count": 2}
 
-    asyncio.run(exercise())
-
-
-def test_stdio_gather_purge_and_shared_job_state(tcp_api, tmp_path):
-    source = tmp_path / "source"
-    nested = source / "nested"
-    nested.mkdir(parents=True)
-    (nested / "sample.txt").write_text("isolated move input")
-    (nested / "keep.bin").write_bytes(b"keep")
-    target = tmp_path / "target"
-
-    async def exercise():
-        async with stdio_client(tcp_api) as client:
             started = await call(
                 client,
                 "gather_start",
@@ -246,18 +240,6 @@ def test_stdio_cancellation_uses_existing_backend_registry(tcp_api, app_state):
             terminal = await finished(client, job.id)
             assert terminal["state"] == "cancelled"
             assert terminal["result"]["stopped_cooperatively"] is True
-
-    asyncio.run(exercise())
-
-
-def test_stdio_backend_unavailable_is_tool_error(refusing_loopback_url):
-    async def exercise():
-        async with stdio_client(refusing_loopback_url) as client:
-            assert (await client.list_tools()).tools
-            response = await client.call_tool("toolkit_health", {})
-            assert response.is_error
-            text = " ".join(item.text for item in response.content)
-            assert "connect" in text.lower() or "backend" in text.lower()
 
     asyncio.run(exercise())
 

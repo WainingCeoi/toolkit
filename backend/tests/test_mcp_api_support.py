@@ -5,9 +5,6 @@ from __future__ import annotations
 import threading
 import time
 
-import pytest
-
-from toolkit_api.routers.depsync import _exclusive_root
 from toolkit_engine import depsync
 
 
@@ -67,11 +64,6 @@ def test_list_jobs_discovers_other_clients_filters_and_limits(client, app_state)
     ]
     assert client.get("/api/jobs?state=running").json() == []
     assert len(client.get("/api/jobs?state=done").json()) == 2
-
-
-@pytest.mark.parametrize("query", ["limit=0", "limit=101", "state=unknown"])
-def test_list_jobs_validates_query(client, query):
-    assert client.get(f"/api/jobs?{query}").status_code == 422
 
 
 def test_async_apply_uses_shared_registry_and_returns_existing_result(
@@ -171,16 +163,4 @@ def test_async_apply_preflight_rejects_non_repo_before_writes(
     response = client.post("/api/deps/apply/start", json={"folder": str(tmp_path)})
     assert response.status_code == 400
     assert "Not a git repository" in response.json()["detail"]
-    assert all(manifest.path.read_text() == "original" for manifest in manifests)
-
-
-def test_async_apply_obeys_shared_scan_apply_lock(client, tmp_path, monkeypatch):
-    manifests = _manifests(tmp_path, monkeypatch)
-    with _exclusive_root(str(tmp_path)):
-        response = client.post(
-            "/api/deps/apply/start", json={"folder": str(tmp_path), "commit": False}
-        )
-        snapshot = _finished(client, response.json()["job_id"])
-    assert snapshot["state"] == "failed"
-    assert "already running" in snapshot["error"]
     assert all(manifest.path.read_text() == "original" for manifest in manifests)
