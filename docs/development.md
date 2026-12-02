@@ -56,3 +56,7 @@ temporary Chrome profile and a local fixture.
 
 [GitHub Actions](../.github/workflows/ci.yml) runs `make test` on pull requests,
 pushes to `main`, and manual runs from the repository's Actions tab.
+
+When upgrading `backend/.python-version`, update the uv version pinned in
+`.github/workflows/ci.yml` in the same change. Choose a uv release whose download
+catalog includes the new Python version for the macOS runner.
