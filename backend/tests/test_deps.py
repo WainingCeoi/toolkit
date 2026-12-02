@@ -1367,6 +1367,34 @@ def test_apply_commits_the_relocked_uv_lock(client, tmp_path, monkeypatch):
 
 
 @requires_git
+def test_apply_commits_through_differently_cased_directories(
+    client, tmp_path, monkeypatch
+):
+    repo = tmp_path / "CaseRepo"
+    folder = repo / "AppDir"
+    folder.mkdir(parents=True)
+    alias = tmp_path / "caserepo" / "appdir"
+    if not alias.is_dir():
+        pytest.skip("Case-sensitive filesystem")
+    pin = folder / ".node-version"
+    pin.write_text("22.1.0\n")
+    _init_git(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "init")
+    monkeypatch.setattr(depsync.RuntimeReleases, "node", (["22.1.1"], None))
+
+    scan = client.post("/api/deps/scan", json={"folder": str(alias)}).json()["job_id"]
+    assert _wait(client, scan)["state"] == "done"
+    result = client.post(
+        "/api/deps/apply",
+        json={"folder": str(alias), "scan_job_id": scan, "commit": True},
+    ).json()
+    assert result["written_total"] == 1, result
+    assert result["commits"][0]["files"] == ["AppDir/.node-version"]
+    assert _git(repo, "show", "HEAD:AppDir/.node-version").stdout == "22.1.1\n"
+
+
+@requires_git
 def test_apply_commits_through_a_symlinked_folder(client, tmp_path, monkeypatch):
     repo = _committed_monorepo(tmp_path / "repo")
     link = tmp_path / "link"

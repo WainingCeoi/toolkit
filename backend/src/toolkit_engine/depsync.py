@@ -12,6 +12,7 @@ import subprocess
 import threading
 import tomllib
 from dataclasses import dataclass
+from glob import escape
 from pathlib import Path
 
 import yaml
@@ -930,14 +931,28 @@ def commit_paths(
     repo_root: str, message: str, paths: list[Path]
 ) -> tuple[str | None, list[str], str | None]:
     """Commit exactly ``paths``, together, in one commit. (sha, rels, error)."""
+    repo = Path(repo_root)
     candidates: list[str] = []
     for path in paths:
         if not path.is_file():
             continue
-        try:
-            candidates.append(str(path.relative_to(repo_root)))
-        except ValueError:
-            continue  # outside this repo
+        path = path.parent.resolve() / path.name
+        parent = next((p for p in path.parents if p.samefile(repo)), None)
+        if parent is None:
+            continue
+        relative = path.relative_to(parent)
+        # Read the directory entries: Git pathspecs need the on-disk spelling.
+        matches = repo.glob(escape(str(relative)), case_sensitive=False)
+        alias = None
+        for match in matches:
+            name = match.relative_to(repo)
+            if name.parts == relative.parts:
+                alias = name
+                break
+            if match.is_file() and match.samefile(path):
+                alias = name
+        if alias is not None:
+            candidates.append(str(alias))
 
     nothing = "❌ Nothing to commit — the manifests and lockfiles are unchanged."
     if not candidates:
