@@ -259,7 +259,7 @@ export default function DepUpgrade() {
     <div>
       <ToolHeader slug="dep-upgrade" />
       <p className="page-sub">
-        Review package updates and interpreter patches across your project, then apply them with an optional commit.
+        Review uv and pnpm package updates and Python patches, then apply them with an optional commit.
       </p>
 
       <div className="station">
@@ -277,7 +277,7 @@ export default function DepUpgrade() {
 
             <div className="action-summary">
               <strong>uv lockfiles update on Apply</strong>
-              <p>The scan previews uv upgrades, refreshes pnpm lockfiles, and checks pinned interpreters for newer patches.</p>
+              <p>The scan previews uv upgrades, refreshes pnpm lockfiles, and checks exact Python pins for newer patches.</p>
             </div>
 
             <Button
@@ -288,7 +288,7 @@ export default function DepUpgrade() {
             >
               <Icon name="search" size={17} /> Scan for updates
             </Button>
-            {!folder.trim() && <p className="hint">Choose a folder containing a package manifest or a version file such as .python-version, .node-version, or .nvmrc.</p>}
+            {!folder.trim() && <p className="hint">Choose a folder containing pyproject.toml, package.json, or .python-version.</p>}
             {error && <div className="note error">{error}</div>}
           </div>
 
@@ -321,7 +321,7 @@ export default function DepUpgrade() {
               </p>
             </div>
 
-            <p className="hint">Review major package updates for compatibility. After applying interpreter updates, use your version manager to install the new versions.</p>
+            <p className="hint">Review major package updates for compatibility. After updating a Python pin, use your version manager to install the new version.</p>
           </div>
         </div>
 
@@ -329,7 +329,7 @@ export default function DepUpgrade() {
           <div className="step"><span className="n">03</span><span>{appliedScan ? 'Apply result' : 'Review & apply'}</span></div>
 
           {!snapshot && !appliedScan && (
-            <EmptyState icon="package" title="Updates appear here">Scan a project to compare current and proposed package and interpreter versions.</EmptyState>
+            <EmptyState icon="package" title="Updates appear here">Scan a project to compare current and proposed package versions and Python pins.</EmptyState>
           )}
 
           {appliedScan ? (
@@ -344,7 +344,7 @@ export default function DepUpgrade() {
               </div>}
               {result && targets.length === 0 && (
                 <div className="note info">
-                  No supported manifests or interpreter pins found under that folder.
+                  No uv manifests, pnpm manifests, or .python-version pins found under that folder.
                 </div>
               )}
 

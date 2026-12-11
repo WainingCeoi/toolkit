@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import threading
 import tomllib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from glob import escape
 from pathlib import Path
 
@@ -41,11 +41,6 @@ _SKIP_DIRS = {
     "htmlcov",
 }
 _MAX_MANIFESTS = 40
-_RUNTIME_FILES = {
-    ".python-version": "python",
-    ".node-version": "node",
-    ".nvmrc": "node",
-}
 _PATCH_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 
@@ -78,15 +73,14 @@ class Manifest:
     """A dependency manifest or runtime pin found under the scanned root."""
 
     path: Path
-    kind: str  # "uv" | "pnpm" | "python" | "node"
+    kind: str  # "uv" | "pnpm" | "python"
     rel: str  # display path relative to the root, e.g. "backend/pyproject.toml"
     workspace: Path | None = None
     pnpm_lock: Path | None = None
-    node_link_owner: Path | None = None
 
     @property
     def is_runtime(self) -> bool:
-        return self.kind in {"python", "node"}
+        return self.kind == "python"
 
 
 # --- Discovery ---
@@ -172,16 +166,6 @@ def _read_package_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _node_runtime_version(data: object) -> str | None:
-    engines = data.get("devEngines") if isinstance(data, dict) else None
-    runtime = engines.get("runtime") if isinstance(engines, dict) else None
-    if isinstance(runtime, dict) and runtime.get("name") == "node":
-        version = runtime.get("version")
-        if isinstance(version, str):
-            return version
-    return None
-
-
 def _js_manifest(path: Path, base: Path) -> Manifest:
     folder = path.parent
     workspace, settings = _pnpm_workspace(folder)
@@ -196,7 +180,7 @@ def _js_manifest(path: Path, base: Path) -> Manifest:
     )
 
 
-def _pin_span(text: str, kind: str) -> tuple[int, int] | None:
+def _pin_span(text: str) -> tuple[int, int] | None:
     """Locate a single exact version while preserving comments and line endings."""
     span = None
     offset = 0
@@ -204,8 +188,7 @@ def _pin_span(text: str, kind: str) -> tuple[int, int] | None:
         code = line.partition("#")[0]
         pin = code.strip()
         if pin:
-            version = pin.removeprefix("v") if kind == "node" else pin
-            if span is not None or _PATCH_VERSION.fullmatch(version) is None:
+            if span is not None or _PATCH_VERSION.fullmatch(pin) is None:
                 return None
             start = offset + len(code) - len(code.lstrip())
             span = (start, start + len(pin))
@@ -229,39 +212,19 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
             p = here / "pyproject.toml"
             workspace = find_uv_workspace(here)
             found.append(Manifest(p, "uv", str(p.relative_to(base)), workspace))
-        package = None
-        node_version = owner = None
         if "package.json" in filenames:
             path = here / "package.json"
             data = _read_package_json(path)
-            node_version = _node_runtime_version(data)
-            has_dependencies = any(isinstance(data.get(t), dict) for t in _NPM_TABLES)
-            if has_dependencies or node_version is not None:
-                package = _js_manifest(path, base)
-                if has_dependencies:
-                    found.append(package)
-        for name, kind in _RUNTIME_FILES.items():
-            if name not in filenames:
-                continue
-            path = here / name
+            if any(isinstance(data.get(table), dict) for table in _NPM_TABLES):
+                found.append(_js_manifest(path, base))
+        if ".python-version" in filenames:
+            path = here / ".python-version"
             if path.is_symlink() or not path.is_file():
                 continue
             with contextlib.suppress(OSError, UnicodeError):
                 text = path.read_text(encoding="utf-8")
-                if (span := _pin_span(text, kind)) is None:
-                    continue
-                pin = Manifest(path, kind, str(path.relative_to(base)))
-                if kind == "node" and package is not None and node_version is not None:
-                    matches = node_version == text[slice(*span)]
-                    if matches:
-                        owner = owner or path
-                    pin = replace(
-                        pin,
-                        workspace=package.workspace,
-                        pnpm_lock=package.pnpm_lock,
-                        node_link_owner=owner if matches else path,
-                    )
-                found.append(pin)
+                if _pin_span(text) is not None:
+                    found.append(Manifest(path, "python", str(path.relative_to(base))))
     found.sort(key=lambda m: m.rel)
     return found[:_MAX_MANIFESTS], None
 
@@ -271,7 +234,7 @@ def manifest_lock_paths(manifest: Manifest) -> set[Path]:
     folder = manifest.path.parent
     if manifest.kind == "uv":
         return {(manifest.workspace or folder) / "uv.lock"}
-    if manifest.kind == "pnpm" or manifest.node_link_owner is not None:
+    if manifest.kind == "pnpm":
         return {_pnpm_lock_path(manifest)}
     return set()
 
@@ -721,25 +684,6 @@ def _json_value_spans(text: str, offset: int) -> dict[str, tuple[int, int]]:
     return spans
 
 
-def _linked_node_bump(manifest: Manifest, bump: Bump) -> Bump | None:
-    if manifest.node_link_owner is None:
-        return None
-    package = manifest.path.with_name("package.json")
-    text = package.read_text(encoding="utf-8", newline="")
-    if _node_runtime_version(json.loads(text)) != bump.old:
-        return None
-    start = 0
-    for key in ("devEngines", "runtime", "version"):
-        start, end = _json_value_spans(text, start)[key]
-    return replace(
-        bump,
-        name=package.name,
-        table="devEngines.runtime.version",
-        raw=text,
-        raw_new=text[:start] + json.dumps(bump.new) + text[end:],
-    )
-
-
 def apply_npm_bumps(package_json_path: Path, bumps: list[Bump]) -> None:
     """Rewrite each `"name": "range"` value in place, tolerant of JSON spacing."""
     text = package_json_path.read_text(encoding="utf-8", newline="")
@@ -933,27 +877,17 @@ def _runtime_bump(
         return None, "The runtime pin is a symbolic link."
     try:
         original = path.read_text(encoding="utf-8", newline="")
-        requirement = (
-            _python_requirement(path.parent)
-            if manifest.kind == "python"
-            else SpecifierSet()
-        )
+        requirement = _python_requirement(path.parent)
     except (OSError, TypeError, ValueError, subprocess.TimeoutExpired) as exc:
         return None, f"❌ Could not read runtime settings: {exc}"
-    span = _pin_span(original, manifest.kind)
+    span = _pin_span(original)
     if span is None:
         return None, None
     start, end = span
     old = original[start:end]
-    prefix = "v" if old.startswith("v") else ""
-    current = Version(old.removeprefix(prefix))
-    if manifest.kind == "python":
-        series = f"{current.major}.{current.minor}"
-        versions, error = releases.python(path.parent, series)
-        name = "Python"
-    else:
-        versions, error = releases.node
-        name = "Node.js"
+    current = Version(old)
+    series = f"{current.major}.{current.minor}"
+    versions, error = releases.python(path.parent, series)
     if error:
         return None, error
 
@@ -968,10 +902,10 @@ def _runtime_bump(
     )
     if latest <= current:
         return None, None
-    new = f"{prefix}{latest}"
+    new = str(latest)
     return (
         Bump(
-            name,
+            "Python",
             path.name,
             old,
             new,
@@ -1026,13 +960,6 @@ def scan_manifest(
     if manifest.is_runtime:
         bump, out["error"] = _runtime_bump(manifest, releases or RuntimeReleases())
         bumps = [bump] if bump else []
-        if bump and manifest.node_link_owner == manifest.path:
-            try:
-                if companion := _linked_node_bump(manifest, bump):
-                    bumps.append(companion)
-                    out["node_lock"] = str(_pnpm_lock_path(manifest))
-            except (OSError, ValueError) as exc:
-                out["error"] = str(exc)
     elif manifest.kind == "uv":
         workspace = manifest.workspace or find_uv_workspace(manifest.path.parent)
         if uv_scans is None:
@@ -1149,49 +1076,8 @@ def write_reviewed_uv_workspace(
     return results
 
 
-def _write_runtime_bump(
-    manifest: Manifest, bump: Bump, preview: dict, originals: dict[str, str | None]
-) -> dict:
-    path = manifest.path
-    companion = _linked_node_bump(manifest, bump)
-    if companion and manifest.node_link_owner != path:
-        raise ValueError("The other matching Node pin has not updated package.json.")
-    lock = _pnpm_lock_path(manifest) if companion else None
-    linked = [bump_dict(companion)] if companion else []
-    if preview["bumps"][1:] != linked or preview.get("node_lock") != (
-        str(lock) if lock is not None else None
-    ):
-        raise ValueError(PREVIEW_STALE)
-
-    package_json = path.with_name("package.json")
-    edits = [(path, bump)] + ([(package_json, companion)] if companion else [])
-    original_lock = None
-    if lock is not None:
-        if lock.is_symlink() or package_json.is_symlink():
-            raise ValueError("A linked pnpm file is a symbolic link.")
-        if lock.is_file():
-            original_lock = lock.read_text(encoding="utf-8", newline="")
-    for file, edit in edits:
-        originals[str(file)] = edit.raw
-        file.write_text(edit.raw_new, encoding="utf-8", newline="")
-    if lock is not None:
-        originals[str(lock)] = original_lock
-        package = replace(manifest, path=package_json, kind="pnpm")
-        ok, log = pnpm_lock_refresh(package)
-        if not ok:
-            raise ValueError(f"pnpm lock refresh failed:\n{_tail(log)}")
-        if not lock.is_file():
-            raise ValueError(f"pnpm lock refresh did not write {lock}.")
-    return {
-        "written": len(edits),
-        "bumps": [bump_dict(bump), *linked],
-        "changed": [*map(Path, originals)],
-        "originals": originals,
-    }
-
-
 def write_manifest(manifest: Manifest, *, preview: dict) -> dict:
-    """Apply a reviewed runtime or JavaScript update without committing."""
+    """Apply a reviewed Python pin or pnpm update without committing."""
     result = _write_result(manifest)
     if preview["error"] or not preview["bumps"]:
         result["error"] = preview["error"]
@@ -1204,22 +1090,25 @@ def write_manifest(manifest: Manifest, *, preview: dict) -> dict:
             if path.is_symlink() or not path.is_file():
                 raise ValueError(PREVIEW_STALE)
             original = path.read_text(encoding="utf-8", newline="")
-            span = _pin_span(original, manifest.kind)
+            span = _pin_span(original)
             if span is None or original[slice(*span)] != change["old"]:
                 raise ValueError(PREVIEW_STALE)
             start, end = span
-            bump = Bump(
-                **change,
-                raw=original,
-                raw_new=original[:start] + change["new"] + original[end:],
-            )
             if (
                 path.is_symlink()
-                or path.read_text(encoding="utf-8", newline="") != bump.raw
+                or path.read_text(encoding="utf-8", newline="") != original
             ):
                 result["error"] = "The runtime pin changed during lookup. Scan again."
                 return result
-            result.update(_write_runtime_bump(manifest, bump, preview, originals))
+            originals[str(path)] = original
+            path.write_text(
+                original[:start] + change["new"] + original[end:],
+                encoding="utf-8",
+                newline="",
+            )
+            result.update(
+                written=1, bumps=[change], changed=[path], originals=originals
+            )
             return result
         return _write_js_manifest(manifest, result, originals, preview)
     except Exception as exc:  # noqa: BLE001 — one bad manifest fails on its own

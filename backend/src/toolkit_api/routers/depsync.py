@@ -1,4 +1,4 @@
-"""Dependency Upgrader: scan and update dependencies and project runtimes."""
+"""Dependency Upgrader: scan and update dependencies and Python pins."""
 
 from __future__ import annotations
 
@@ -71,10 +71,7 @@ def _exclusive_root(
             _busy_roots.difference_update(roots)
 
 
-_NO_MANIFESTS = (
-    "❌ No pyproject.toml or package.json targets or exact runtime pins found. "
-    "Runtime pins are read from .python-version, .node-version, or .nvmrc."
-)
+_NO_MANIFESTS = "❌ No uv projects, pnpm projects, or exact .python-version pins found."
 _NOT_A_REPO = (
     "❌ Not a git repository — uncheck “commit after applying” to write without "
     "committing, or run `git init` there first."
@@ -255,7 +252,7 @@ def _run_projects(
 
 @router.post("/scan", response_model=JobStartedOut)
 def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
-    """Scan a project tree for package updates and interpreter patches.
+    """Scan a project tree for uv and pnpm updates and exact Python pin patches.
 
     Supply an absolute folder. The scan previews uv updates and refreshes
     pnpm lockfiles. Review the job result, then pass its job_id as
@@ -324,12 +321,12 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
     response_model=ApplyOut,
     openapi_extra={
         "x-toolkit-confirm": (
-            "Write manifests, lockfiles, and runtime pins, with optional Git commits."
+            "Write manifests, lockfiles, and Python pins, with optional Git commits."
         )
     },
 )
 def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
-    """Apply dependency and interpreter updates in a project tree.
+    """Apply reviewed uv, pnpm, and Python pin updates in a project tree.
 
     Applies the completed scan named by scan_job_id for the same absolute
     folder. By default, changes are committed to Git. Set commit to false to

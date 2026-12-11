@@ -97,8 +97,8 @@ CATEGORIES = [
                 slug="dep-upgrade",
                 title="📦 Dependency Upgrader",
                 description=(
-                    "Review package updates and interpreter patches for Python and "
-                    "Node.js. Apply them with an optional commit."
+                    "Review uv and pnpm package updates and Python patches. "
+                    "Apply them with an optional commit."
                 ),
             ),
             ToolOut(

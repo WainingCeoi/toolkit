@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
-import sys
 import threading
 from pathlib import Path
-from unittest.mock import Mock
 
 import pytest
 from helpers import wait_for_job
@@ -398,153 +395,6 @@ def test_pnpm_apply_restores_workspace_lock_and_manifest_on_failure(
     assert lock.read_bytes() == original_lock
 
 
-@pytest.fixture
-def node_workspace(tmp_path, monkeypatch):
-    response = Mock(json=lambda: [{"version": "v22.1.1"}])
-    monkeypatch.setattr("requests.get", lambda *args, **kwargs: response)
-    pnpm = tmp_path / "pnpm"
-    pnpm.write_text(
-        f"#!{sys.executable}\n"
-        """\
-import json, os, sys
-from pathlib import Path
-
-if sys.argv[1] == "outdated":
-    print('{"react":{"latest":"19.1.0"}}')
-elif sys.argv[1] == "install":
-    data = json.loads(Path("package.json").read_bytes())
-    dep = data.get("dependencies", {}).get("react", "")
-    node = Path(".node-version").read_text().strip()
-    runtime = data["devEngines"]["runtime"]["version"]
-    root = Path(".") if "--ignore-workspace" in sys.argv else Path("../..")
-    with (root / "pnpm-lock.yaml").open("a") as lock:
-        print(f"# resolved {dep} {node} {runtime}", file=lock)
-    if os.environ.get("FAIL_TEST_PNPM_REFRESH"):
-        sys.exit("failed to resolve the Node archive")
-else:
-    sys.exit("unexpected pnpm command")
-"""
-    )
-    pnpm.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
-
-    def create(version="22.1.0", manager="pnpm", *, with_dependency=False):
-        repo = tmp_path / "repo"
-        member, lock = _pnpm_member(repo)
-        pin, package = member / ".node-version", member / "package.json"
-        pin.write_bytes(b"22.1.0\r\n")
-        data = {
-            "packageManager": f"{manager}@10.0.0",
-            "devEngines": {"runtime": {"name": "node", "version": version}},
-        }
-        if with_dependency:
-            data["dependencies"] = {"react": "^18.2.0"}
-        package.write_text(json.dumps(data, indent=2) + "\n", newline="\r\n")
-        lock.write_bytes(lock.read_bytes().replace(b"\n", b"\r\n"))
-        _commit_initial_files(repo)
-        return pin, package, lock
-
-    return create
-
-
-@requires_git
-def test_reviewed_node_update_commits_both_pins_and_workspace_lock(
-    client, node_workspace
-):
-    pin, package, lock = node_workspace(with_dependency=True)
-    original_package = package.read_bytes()
-    repo = lock.parent
-    folder = {"folder": str(pin.parent)}
-    scan = client.post("/api/deps/scan", json=folder).json()["job_id"]
-    targets = wait_for_job(client, scan)["result"]["targets"]
-    runtime = next(t for t in targets if t["kind"] == "node")
-    assert [(b["table"], b["old"], b["new"]) for b in runtime["bumps"]] == [
-        (pin.name, "22.1.0", "22.1.1"),
-        ("devEngines.runtime.version", "22.1.0", "22.1.1"),
-    ]
-    assert runtime["node_lock"] == str(lock)
-    applied = client.post(
-        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": True}
-    ).json()
-    assert applied["written_total"] == 3, applied
-    assert _git(repo, "rev-list", "--count", "HEAD").stdout.strip() == "2"
-    assert set(
-        _git(repo, "show", "--name-only", "--format=", "HEAD").stdout.split()
-    ) == {str(p.relative_to(repo)) for p in (pin, package, lock)}
-    assert _git(repo, "status", "--porcelain").stdout == ""
-    assert pin.read_bytes() == b"22.1.1\r\n"
-    expected_package = original_package.replace(b'"^18.2.0"', b'"^19.1.0"').replace(
-        b'"22.1.0"', b'"22.1.1"'
-    )
-    assert package.read_bytes() == expected_package
-    assert _git(repo, "show", f"HEAD:{lock.name}").stdout.splitlines()[-2:] == [
-        "# resolved ^19.1.0 22.1.0 22.1.0",
-        "# resolved ^19.1.0 22.1.1 22.1.1",
-    ]
-
-
-@requires_git
-@pytest.mark.parametrize("failure", ["package", "lock", "commit"])
-def test_failed_node_update_restores_all_three_files(
-    client, node_workspace, monkeypatch, failure
-):
-    pin, package, lock = node_workspace(with_dependency=failure == "commit")
-    # Keep the working lock clean during scan so only apply changes are rolled back.
-    monkeypatch.setattr(depsync, "run_pnpm_upgrade", lambda *_: (True, "ok"))
-    folder = {"folder": str(pin.parent)}
-    scan = _completed_scan(client, folder)
-    before = {path: path.read_bytes() for path in (pin, package, lock)}
-    if failure == "lock":
-        monkeypatch.setenv("FAIL_TEST_PNPM_REFRESH", "1")
-        reason = "failed to resolve the Node archive"
-    elif failure == "commit":
-        _reject_commits(lock.parent)
-        reason = "a git hook rejected the commit"
-    else:
-        package.chmod(0o444)
-        reason = "Permission denied"
-
-    applied = client.post(
-        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": True}
-    ).json()
-    runtime = next(t for t in applied["results"] if t["kind"] == "node")
-    assert applied["written_total"] == 0 and reason in runtime["error"], applied
-    assert {path: path.read_bytes() for path in before} == before
-    assert _git(lock.parent, "status", "--porcelain").stdout == ""
-
-
-@requires_git
-@pytest.mark.parametrize(
-    ("manager", "version", "new_link"),
-    [
-        ("pnpm", "^22.1.0", False),
-        ("pnpm", "22.0.9", True),
-    ],
-    ids=["range", "new-link-after-scan"],
-)
-def test_unreviewed_node_link_never_changes_package_or_lock(
-    client, node_workspace, manager, version, new_link
-):
-    pin, package, lock = node_workspace(version, manager)
-    folder = {"folder": str(pin.parent)}
-    scan = client.post("/api/deps/scan", json=folder).json()["job_id"]
-    (target,) = wait_for_job(client, scan)["result"]["targets"]
-    assert [b["table"] for b in target["bumps"]] == [pin.name]
-    if new_link:
-        package.write_bytes(package.read_bytes().replace(version.encode(), b"22.1.0"))
-    before = package.read_bytes(), lock.read_bytes()
-    applied = client.post(
-        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
-    ).json()
-    assert (package.read_bytes(), lock.read_bytes()) == before
-    if new_link:
-        assert "Scan again" in applied["results"][0]["error"]
-        assert pin.read_bytes() == b"22.1.0\r\n"
-    else:
-        assert applied["written_total"] == 1, applied
-        assert pin.read_bytes() == b"22.1.1\r\n"
-
-
 # --- API: scan (syncs monkeypatched) + apply ---
 
 
@@ -574,13 +424,16 @@ def test_apply_uses_reviewed_versions_and_rejects_edited_targets(
         / "package.json"
     )
     pnpm.with_name("pnpm-lock.yaml").touch()
-    pin = tmp_path / ".node-version"
-    pin.write_bytes(b"v22.1.0\r\n")
+    pin = tmp_path / ".python-version"
+    pin.write_bytes(b"3.14.7\r\n")
     _fake_syncs(monkeypatch)
     monkeypatch.setattr(depsync, "pnpm_lock_refresh", lambda _: (True, "ok"))
     latest = {"x": "1.1.0"}
     monkeypatch.setattr(depsync, "pnpm_latest", lambda _: (latest, None))
-    monkeypatch.setattr(depsync.RuntimeReleases, "node", (["22.1.1"], None))
+    latest_patch = "3.14.8"
+    monkeypatch.setattr(
+        depsync.RuntimeReleases, "python", lambda *_: ([latest_patch], None)
+    )
     folder = {"folder": str(tmp_path)}
     scan = client.post("/api/deps/scan", json=folder).json()["job_id"]
     snapshot = wait_for_job(client, scan)
@@ -589,15 +442,15 @@ def test_apply_uses_reviewed_versions_and_rejects_edited_targets(
     apply = {**folder, "scan_job_id": scan, "commit": False}
 
     latest["x"] = "2.0.0"
-    monkeypatch.setattr(depsync.RuntimeReleases, "node", (["22.1.2"], None))
+    latest_patch = "3.14.9"
     result = client.post("/api/deps/apply", json=apply).json()
     assert result["written_total"] == 2, result
     assert pnpm.read_text() == package.replace("VERSION", "1.1.0")
-    assert pin.read_bytes() == b"v22.1.1\r\n"
+    assert pin.read_bytes() == b"3.14.8\r\n"
 
     edits = {
         pnpm: b"{}",
-        pin: b"v22.1.9\n",
+        pin: b"3.14.10\n",
     }
     for path, content in edits.items():
         path.write_bytes(content)
@@ -652,20 +505,11 @@ def test_runtime_updates_only_choose_compatible_stable_patches(
     project = tmp_path / "app"
     project.mkdir()
     python = project / ".python-version"
-    node = project / ".nvmrc"
-    rolling = project / ".node-version"
     python.write_text("3.14.7\n", encoding="utf-8")
-    node.write_bytes(b"# app\r\nv22.22.9\r\n")
-    rolling.write_text("lts/*\n", encoding="utf-8")
     monkeypatch.setattr(
         depsync.RuntimeReleases,
         "python",
         lambda *args: (["3.14.10", "3.14.11", "3.14.9", "3.14.12rc1", "3.15.2"], None),
-    )
-    monkeypatch.setattr(
-        depsync.RuntimeReleases,
-        "node",
-        (["22.22.8", "22.22.11-rc.1", "22.23.1", "22.22.10", "23.22.20"], None),
     )
 
     folder = {"folder": str(project)}
@@ -674,7 +518,6 @@ def test_runtime_updates_only_choose_compatible_stable_patches(
     snap = wait_for_job(client, scan)
     assert snap["state"] == "done"
     assert {t["rel"]: t["bumps"][0]["new"] for t in snap["result"]["targets"]} == {
-        ".nvmrc": "v22.22.10",
         ".python-version": "3.14.10",
     }
     assert python.read_text(encoding="utf-8") == "3.14.7\n"
@@ -683,10 +526,8 @@ def test_runtime_updates_only_choose_compatible_stable_patches(
         "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
     )
 
-    assert applied.json()["written_total"] == 2
+    assert applied.json()["written_total"] == 1
     assert python.read_text(encoding="utf-8") == "3.14.10\n"
-    assert node.read_bytes() == b"# app\r\nv22.22.10\r\n"
-    assert rolling.read_text(encoding="utf-8") == "lts/*\n"
 
 
 def test_uv_scan_preserves_working_lock_until_confirmed_apply(
