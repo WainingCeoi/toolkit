@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { api, artifactUrl } from '../api'
 import { useToolJob } from '../jobs'
 import FileDrop from '../components/FileDrop'
@@ -8,7 +8,7 @@ import Button from '../components/Button'
 import ToolHeader from '../components/ToolHeader'
 import EmptyState from '../components/EmptyState'
 import Icon from '../components/Icon'
-import type { DocConvertResult, MarkdownHealth } from '../types/api'
+import type { DocConvertResult } from '../types/api'
 
 const ACCEPT = '.pdf,.png,.jpg,.jpeg,.docx,.pptx,.xlsx'
 
@@ -25,13 +25,6 @@ export default function DocToMarkdown() {
   const [tier, setTier] = useState('standard')
   const [ocrMode, setOcrMode] = useState('auto')
   const [imageAnalysis, setImageAnalysis] = useState(true)
-
-  const [health, setHealth] = useState<MarkdownHealth | null>(null)
-  useEffect(() => {
-    let alive = true
-    api.docmdHealth().then((h) => alive && setHealth(h)).catch(() => {})
-    return () => { alive = false }
-  }, [])
 
   const { start, snapshot, running, error } = useToolJob<DocConvertResult>('/tools/doc-to-markdown')
 
@@ -56,25 +49,6 @@ export default function DocToMarkdown() {
         <a href="https://github.com/opendatalab/MinerU" target="_blank" rel="noreferrer">MinerU</a>{' '}
         including text, tables, formulas, and extracted images in a downloadable ZIP.
       </p>
-
-      {health && (
-        <div className="healthline" style={{ margin: '0 0 8px' }}>
-          <span className={`lamp ${health.mineru ? '' : 'off'}`}><i />MinerU CLI</span>
-          <span className={`lamp ${health.backend_ready ? '' : 'off'}`}><i />conversion backend</span>
-        </div>
-      )}
-      {health && !health.mineru && (
-        <div className="note warn">
-          MinerU is missing. Run <code>make dev</code> from the project root to reinstall
-          the locked dependencies, then reload.
-        </div>
-      )}
-      {health && health.mineru && !health.backend_ready && (
-        <div className="note warn">
-          The MinerU conversion backend is missing. Run <code>make dev</code> from the project
-          root to reinstall the locked dependencies, then reload.
-        </div>
-      )}
 
       <div className="station">
         <div className="panel">
@@ -150,7 +124,7 @@ export default function DocToMarkdown() {
             variant="primary"
             loading={running}
             onClick={convert}
-            disabled={files.length === 0 || Boolean(health && (!health.mineru || !health.backend_ready))}
+            disabled={files.length === 0}
           >
             Convert to Markdown
           </Button>

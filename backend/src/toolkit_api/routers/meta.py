@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
-from toolkit_engine import bitcomet, docmd
+from toolkit_engine import bitcomet
 
 from ..schemas import CategoryOut, HealthOut, ToolOut
 
@@ -159,15 +159,13 @@ def tools() -> list[CategoryOut]:
 
 @router.get("/health", response_model=HealthOut)
 def health() -> HealthOut:
-    """Check the backend and its installed tool dependencies.
+    """Check the backend and selected workspace dependencies.
 
-    Reports availability of FFmpeg, LibreOffice, MinerU, and the local
-    BitComet configuration.
+    Reports availability of FFmpeg, LibreOffice, and the local BitComet configuration.
     """
     return HealthOut(
         ffmpeg=shutil.which("ffmpeg") is not None,
         soffice=_soffice_available(),
-        mineru=docmd.find_mineru() is not None,
         # BitComet is a .app, not on PATH; its config file is the install signal.
         bitcomet=bitcomet.CONFIG_PATH.exists(),
     )

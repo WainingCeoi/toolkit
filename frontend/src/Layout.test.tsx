@@ -35,7 +35,7 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
   Element.prototype.scrollIntoView = vi.fn()
   vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(
-    url.endsWith('/health') ? { ok: true, ffmpeg: true, soffice: true, mineru: true } : manifest,
+    url.endsWith('/health') ? { ok: true, ffmpeg: true, soffice: true } : manifest,
   ), { headers: { 'Content-Type': 'application/json' } }))))
 })
 

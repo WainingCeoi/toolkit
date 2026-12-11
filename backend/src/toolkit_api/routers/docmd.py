@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Form, HTTPException, UploadFile
-from pydantic import BaseModel
 
 from toolkit_engine import docmd
 from toolkit_engine.fsutil import dedupe_filenames
@@ -17,24 +15,6 @@ from ..schemas import JobStartedOut
 from ..uploads import read_uploads
 
 router = APIRouter(prefix="/doc-to-markdown", tags=["doc-to-markdown"])
-
-
-class MarkdownHealthOut(BaseModel):
-    mineru: bool
-    backend_ready: bool
-
-
-@router.get("/health", response_model=MarkdownHealthOut)
-def health() -> MarkdownHealthOut:
-    """Check the backend's MinerU installation.
-
-    Reports whether the MinerU command and ONNX Runtime are available.
-    """
-    # MinerU 4's base package includes ONNX CPU inference; Torch is optional.
-    return MarkdownHealthOut(
-        mineru=docmd.find_mineru() is not None,
-        backend_ready=importlib.util.find_spec("onnxruntime") is not None,
-    )
 
 
 @router.post("", response_model=JobStartedOut)

@@ -21,7 +21,6 @@ const DEPENDENCIES: {
 }[] = [
   { key: 'ffmpeg', label: 'FFmpeg', tool: 'Video processing', path: '/tools/remux' },
   { key: 'soffice', label: 'LibreOffice', tool: 'Word to PDF', path: '/tools/doc-to-pdf' },
-  { key: 'mineru', label: 'MinerU', tool: 'Document extraction', path: '/tools/doc-to-markdown' },
 ]
 
 export default function Home({
