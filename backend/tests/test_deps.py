@@ -139,8 +139,8 @@ def test_find_manifests_walks_subfolders_and_skips_heavy_dirs(tmp_path):
     )  # not a uv project
     (tmp_path / "nodeps").mkdir()
     (tmp_path / "nodeps" / "package.json").write_text(
-        '{"name": "x", "scripts": {}}', encoding="utf-8"
-    )  # no dependency tables
+        '{"name": "x", "scripts": {}, "dependencies": {}}', encoding="utf-8"
+    )
 
     manifests, err = depsync.find_manifests(str(tmp_path))
     assert err is None

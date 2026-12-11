@@ -215,7 +215,10 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
         if "package.json" in filenames:
             path = here / "package.json"
             data = _read_package_json(path)
-            if any(isinstance(data.get(table), dict) for table in _NPM_TABLES):
+            if any(
+                isinstance(data.get(table), dict) and data[table]
+                for table in _NPM_TABLES
+            ):
                 found.append(_js_manifest(path, base))
         if ".python-version" in filenames:
             path = here / ".python-version"
