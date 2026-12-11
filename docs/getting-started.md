@@ -18,8 +18,9 @@ make dev
 ```
 
 The first start installs dependencies from the lockfiles and creates
-`backend/.env` from the example if needed. Later starts reuse current
-dependencies. The FastAPI backend and Vite frontend reload on source changes.
+`backend/.env` from the example if needed. Later starts reuse installed
+dependencies when they match the lockfiles. The FastAPI backend and Vite
+frontend reload on source changes.
 After pulling the pnpm migration, `make dev` rebuilds the old frontend dependency
 directory on its first run.
 

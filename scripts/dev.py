@@ -94,8 +94,8 @@ def preparation_options():
     extras = os.environ["EXTRAS"].split()
     if set(extras) - {"docmd"}:
         raise RuntimeError("EXTRAS supports docmd or an empty value.")
-    # Read the existing lock and project metadata before allowing a reset.
-    run(["uv", "lock", "--check", "--offline"], cwd=BACKEND, env=uv_environment())
+    # Resolve dependencies before allowing a reset so a failure preserves local data.
+    run(["uv", "lock"], cwd=BACKEND, env=uv_environment())
     # This check only compares local inputs and must work with no registry cache.
     run(
         [

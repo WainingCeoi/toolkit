@@ -17,6 +17,9 @@ bind to loopback. If a requested port is occupied, choose another port or stop
 the process using it. Vite's API proxy and the backend's development CORS origins
 follow these settings. Use `EXTRAS=` with `make dev` or `make init` to omit MinerU.
 
+After editing `backend/pyproject.toml`, run `make dev` to update `backend/uv.lock`.
+Commit both files together.
+
 With the API running, preview a frontend build locally by running
 `pnpm run build` and then `pnpm run preview` from `frontend/`.
 Set `API_PORT` on the preview command if the API uses a port other than 8000.
