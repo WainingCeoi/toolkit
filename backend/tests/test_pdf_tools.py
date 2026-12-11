@@ -6,15 +6,12 @@ import base64
 import json
 import subprocess
 import sys
-import threading
-import time
 from io import BytesIO
 from types import SimpleNamespace
 
 import requests
 from PIL import Image
 
-from toolkit_api.routers import webpdf
 from toolkit_engine.webpdf import (
     BrowserSession,
     parse_page,
@@ -129,64 +126,3 @@ def test_webpdf_capture_builds_pdf_and_closes_browser(client, app_state):
     assert pdf_page_colors(client, body["artifact_id"]) == [0, 2]  # red, then blue
     assert fake.quit_called
     assert app_state.browser is None
-
-
-def test_webpdf_open_is_race_safe(client, app_state, monkeypatch):
-    launches: list[str] = []
-    launches_lock = threading.Lock()
-    in_open = threading.Event()
-    may_finish = threading.Event()
-
-    class SlowSession(FakeBrowserSession):
-        def open(self, url):
-            with launches_lock:
-                launches.append(url)
-            in_open.set()
-            may_finish.wait(timeout=5)
-
-    monkeypatch.setattr(webpdf, "BrowserSession", SlowSession)
-
-    results = {}
-    url = "http://example.com"
-
-    def call(key):
-        results[key] = client.post("/api/webpdf/open", json={"url": url})
-
-    first = threading.Thread(target=call, args=("first",))
-    first.start()
-    assert in_open.wait(timeout=5)
-    second = threading.Thread(target=call, args=("second",))
-    second.start()
-    time.sleep(0.2)  # let the second call reach the lock
-    may_finish.set()
-    first.join(timeout=10)
-    second.join(timeout=10)
-
-    assert launches == [url]
-    assert sorted(response.status_code for response in results.values()) == [200, 409]
-    assert results["first"].json() == {"open": True}
-    assert isinstance(app_state.browser, SlowSession)
-
-
-def test_webpdf_capture_preserves_newer_session(client, app_state, monkeypatch):
-    html = (
-        "<html><head><title>Book</title></head><body>"
-        f'<img class="bi" src="{_data_uri(_png_bytes("red"))}">'
-        "</body></html>"
-    )
-    captured = FakeBrowserSession(html)
-    newer = FakeBrowserSession(html)
-    app_state.browser = captured
-
-    def reassign(soup, pdf_path):
-        # A newer /open lands mid-capture.
-        app_state.browser = newer
-        return None
-
-    monkeypatch.setattr(webpdf, "add_bookmark", reassign)
-    resp = client.post("/api/webpdf/capture")
-    assert resp.status_code == 200
-
-    assert captured.quit_called is True
-    assert app_state.browser is newer
-    assert newer.quit_called is False

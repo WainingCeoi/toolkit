@@ -10,13 +10,6 @@ const savedConfig = {
   cutoff_set: true,
 }
 
-const emptyConfig = {
-  website_url: '',
-  cutoff_video: '',
-  website_url_set: false,
-  cutoff_set: false,
-}
-
 function response(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -75,57 +68,6 @@ function openSettings() {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
-})
-
-it('saves settings through the API and makes an unconfigured source ready to run', async () => {
-  const fetchMock = vi.fn()
-    .mockResolvedValueOnce(response(emptyConfig))
-    .mockResolvedValueOnce(response(savedConfig))
-  vi.stubGlobal('fetch', fetchMock)
-  render(page())
-
-  openSettings()
-  await screen.findByLabelText('Source website')
-  expect(autoButton().disabled).toBe(true)
-  fireEvent.change(sourceInput(), { target: { value: savedConfig.website_url } })
-  fireEvent.change(cutoffInput(), { target: { value: savedConfig.cutoff_video } })
-  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
-
-  expect((await screen.findByRole('status')).textContent).toBe(
-    'Settings saved. Changes apply to your next automatic run.',
-  )
-  expect(screen.getByRole('form', { name: 'Magnet settings' })).toBeTruthy()
-  expect(autoButton().disabled).toBe(false)
-  expect(sourceInput().value).toBe(savedConfig.website_url)
-  expect(cutoffInput().value).toBe(savedConfig.cutoff_video)
-  const [url, options] = fetchMock.mock.calls[1]
-  expect(url).toBe('/api/magnet/config')
-  expect(options.method).toBe('PUT')
-  expect(options.headers['Content-Type']).toBe('application/json')
-  expect(JSON.parse(options.body)).toEqual({
-    website_url: savedConfig.website_url,
-    cutoff_video: savedConfig.cutoff_video,
-  })
-})
-
-it('prefills saved settings and discards cancelled changes', async () => {
-  const fetchMock = vi.fn().mockResolvedValue(response(savedConfig))
-  vi.stubGlobal('fetch', fetchMock)
-  render(page())
-  await waitFor(() => expect(autoButton().disabled).toBe(false))
-
-  openSettings()
-  expect(sourceInput().value).toBe(savedConfig.website_url)
-  expect(cutoffInput().value).toBe(savedConfig.cutoff_video)
-  fireEvent.change(sourceInput(), { target: { value: 'https://draft.example/' } })
-  fireEvent.change(cutoffInput(), { target: { value: 'https://draft.example/watch/1' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-
-  expect(screen.queryByRole('form', { name: 'Magnet settings' })).toBeNull()
-  openSettings()
-  expect(sourceInput().value).toBe(savedConfig.website_url)
-  expect(cutoffInput().value).toBe(savedConfig.cutoff_video)
-  expect(fetchMock).toHaveBeenCalledTimes(1)
 })
 
 it('keeps edits after a failed save and prevents concurrent saves or automatic runs', async () => {

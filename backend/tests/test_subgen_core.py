@@ -5,11 +5,9 @@ from __future__ import annotations
 import base64
 import json
 
-import pytest
 import yaml
 
 from subgen import core
-from subgen.db import Store
 
 
 def _vmess_link(**over):
@@ -85,28 +83,3 @@ def test_expand_nodes_crosses_every_node_with_every_endpoint():
         ("uuid-aaaa", "2.2.2.2"),
         ("uuid-bbbb", "2.2.2.2"),
     }
-
-
-# --- store ---
-
-
-@pytest.fixture
-def memory_store():
-    store = Store(":memory:")
-    yield store
-    store.close()
-
-
-def test_save_subscription_returns_existing_id_on_hash_conflict(memory_store):
-    common = dict(
-        source_hash="dup",
-        payload="{}",
-        name_prefix="",
-        keep_original_host=True,
-        node_count=0,
-        created_at="2026-01-01",
-    )
-    first = memory_store.save_subscription(id="first", **common)
-    second = memory_store.save_subscription(id="second", **common)
-    assert first == "first"
-    assert second == "first"

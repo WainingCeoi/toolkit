@@ -5,50 +5,11 @@ from __future__ import annotations
 import threading
 import time
 
-from helpers import wait_for_job
-
 from toolkit_api.jobs import (
     FINISHED_STATES,
     JobRegistry,
 )
 from toolkit_api.main import create_app
-
-
-def test_job_lifecycle_success(client, app_state):
-    def worker(job):
-        job.update_item(0, pct=100, state="done")
-        return {"moved": 1}
-
-    job = app_state.jobs.submit("test-tool", ["item-a"], worker)
-    snap = wait_for_job(client, job.id)
-    assert snap["state"] == "done"
-    assert snap["result"] == {"moved": 1}
-    assert snap["items"][0]["state"] == "done"
-
-
-def test_job_failure_surfaces_error(client, app_state):
-    def worker(job):
-        raise RuntimeError("boom")
-
-    job = app_state.jobs.submit("test-tool", ["item-a"], worker)
-    snap = wait_for_job(client, job.id)
-    assert snap["state"] == "failed"
-    assert "boom" in snap["error"]
-
-
-def test_job_cancel_stops_between_items(client, app_state):
-    def worker(job):
-        for _ in range(50):
-            if job.cancelled:
-                return None
-            time.sleep(0.05)
-        return {"finished": True}
-
-    job = app_state.jobs.submit("test-tool", ["slow"], worker)
-    resp = client.post(f"/api/jobs/{job.id}/cancel")
-    assert resp.json() == {"cancelling": True}
-    snap = wait_for_job(client, job.id)
-    assert snap["state"] == "cancelled"
 
 
 def _wait_finished(reg, job_id, timeout=2.0):

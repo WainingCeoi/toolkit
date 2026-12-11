@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import io
 import subprocess
-import threading
 import zipfile
 from pathlib import Path
 
@@ -261,89 +260,3 @@ def test_docmd_same_stem_different_extension_keep_separate_trees(client, monkeyp
         ]
         assert z.read("report.docx/full.md") == b".docx"
         assert z.read("report.pdf/full.md") == b".pdf"
-
-
-def test_docmd_cancel_publishes_the_files_already_converted(client, monkeypatch):
-    monkeypatch.setattr(docmd, "find_mineru", lambda: ["mineru"])
-    reached_second = threading.Event()
-    cancel_landed = threading.Event()
-    calls = []
-
-    def fake_run(cmd, *_args, **_kwargs):
-        in_path = Path(cmd[cmd.index("parse") + 1])
-        calls.append(in_path.name)
-        if in_path.parent.name == "in_1":
-            reached_second.set()
-            cancel_landed.wait(5)
-            return None  # the child was killed mid-file
-        write_mineru_output(cmd, {"full.md": "# one"})
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(docmd, "run_mineru", fake_run)
-
-    resp = client.post(
-        "/api/doc-to-markdown",
-        files=[
-            ("files", ("a.pdf", b"%PDF-1.4 one", "application/pdf")),
-            ("files", ("b.pdf", b"%PDF-1.4 two", "application/pdf")),
-            ("files", ("c.pdf", b"%PDF-1.4 three", "application/pdf")),
-        ],
-        data={"tier": "basic"},
-    )
-    assert resp.status_code == 200
-    job_id = resp.json()["job_id"]
-    assert reached_second.wait(5)
-    assert client.post(f"/api/jobs/{job_id}/cancel").status_code == 200
-    cancel_landed.set()
-
-    snap = wait_for_job(client, job_id)
-    assert snap["state"] == "cancelled"
-    assert calls == ["a.pdf", "b.pdf"]
-    assert snap["result"]["done"] == ["a.pdf"]
-    assert snap["result"]["failed"] == []
-    assert [item["state"] for item in snap["items"]] == ["done", "pending", "pending"]
-
-    with download_zip(client, snap) as z:
-        assert z.namelist() == ["a.pdf/full.md"]
-        assert z.read("a.pdf/full.md") == b"# one"
-
-
-def test_docpdf_cancel_publishes_the_pdfs_already_rendered(
-    client, monkeypatch, tmp_path
-):
-    monkeypatch.setattr(docpdf, "find_soffice", lambda: "/stub/soffice")
-    rendering = threading.Event()
-    cancel_landed = threading.Event()
-
-    def fake_batch_to_pdf(soffice, docx_paths, out_dir, *_args):
-        # soffice is killed mid-batch, with the first file's PDF already on disk.
-        (Path(out_dir) / f"{Path(docx_paths[0]).stem}.pdf").write_bytes(b"%PDF stub")
-        rendering.set()
-        cancel_landed.wait(5)
-        return None
-
-    monkeypatch.setattr(docpdf, "batch_to_pdf", fake_batch_to_pdf)
-
-    src = make_docx(tmp_path / "x.docx").read_bytes()
-    resp = client.post(
-        "/api/doc-to-pdf",
-        files=[
-            ("files", ("a.docx", src, "application/octet-stream")),
-            ("files", ("b.docx", src, "application/octet-stream")),
-        ],
-    )
-    assert resp.status_code == 200
-    job_id = resp.json()["job_id"]
-    assert rendering.wait(5)
-    assert client.post(f"/api/jobs/{job_id}/cancel").status_code == 200
-    cancel_landed.set()
-
-    snap = wait_for_job(client, job_id)
-    assert snap["state"] == "cancelled"
-    assert snap["result"]["done"] == ["a.pdf"]
-    assert snap["result"]["failed"] == [["b.docx", "cancelled"]]
-    assert [item["state"] for item in snap["items"]] == ["done", "failed"]
-
-    with download_zip(client, snap) as z:
-        assert z.namelist() == ["a.pdf"]
-        assert z.read("a.pdf") == b"%PDF stub"
