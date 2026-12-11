@@ -13,11 +13,7 @@ from pydantic import BaseModel
 
 from toolkit_engine import depsync
 from toolkit_engine.runtime_releases import RuntimeReleases
-from toolkit_engine.uv_workspace import (
-    is_uv_workspace,
-    uv_local_projects,
-    uv_workspace_fingerprint,
-)
+from toolkit_engine.uv_workspace import is_uv_workspace, uv_workspace_fingerprint
 
 from ..deps import JobsDep
 from ..jobs import JobRegistry
@@ -214,7 +210,7 @@ def _project_batches(
     *,
     applying: bool = False,
 ) -> list[list[depsync.Manifest]]:
-    """Join projects that must use a shared lock or apply a uv path source in order."""
+    """Join projects that share locks or inherited uv configuration."""
     parents = {project: project for project in projects.values()}
 
     def leader(project: Path) -> Path:
@@ -223,7 +219,6 @@ def _project_batches(
         return project
 
     owners: dict[Path, Path] = {}
-    uv_sources: dict[Path, set[Path]] = {}
     uv_config_folders = {m.path.parent for m in manifests if m.kind in {"uv", "python"}}
     for manifest in manifests:
         folder = manifest.path.parent
@@ -233,17 +228,10 @@ def _project_batches(
             resources.add(manifest.workspace)
         if applying and manifest.kind == "uv":
             workspace = manifest.workspace or folder
-            if workspace not in uv_sources:
-                sources = uv_local_projects(workspace) | {workspace}
-                # uv staging reads ancestor manifests and interpreter pins too.
-                inherited = {
-                    parent
-                    for source in sources
-                    for parent in source.parents
-                    if parent in uv_config_folders
-                }
-                uv_sources[workspace] = sources | inherited
-            resources.update(uv_sources[workspace])
+            # uv staging reads ancestor manifests and interpreter pins too.
+            resources.update(
+                parent for parent in workspace.parents if parent in uv_config_folders
+            )
         for resource in resources:
             owner = owners.setdefault(resource.resolve(), project)
             parents[leader(project)] = leader(owner)
@@ -411,27 +399,7 @@ def _reviewed_uv_workspaces(
         if target.get("uv_fingerprint") != fingerprints[workspace]:
             raise _StalePreviewError(depsync.UV_PREVIEW_STALE)
 
-    # Write path-source projects before the projects whose locks describe them.
-    owners = {
-        manifest.path.parent.resolve(): workspace
-        for workspace, targets in groups.items()
-        for manifest, _ in targets
-    }
-    ordered: dict[Path, list[tuple[depsync.Manifest, dict]]] = {}
-    visiting: set[Path] = set()
-
-    def place(workspace: Path) -> None:
-        if workspace in ordered or workspace in visiting:
-            return
-        visiting.add(workspace)
-        for project in sorted(uv_local_projects(workspace)):
-            if (owner := owners.get(project)) is not None:
-                place(owner)
-        ordered[workspace] = groups[workspace]
-
-    for workspace in groups:
-        place(workspace)
-    return ordered
+    return groups
 
 
 def _apply_manifests(
@@ -449,8 +417,7 @@ def _apply_manifests(
 
     def turn(target: depsync.Manifest, uv_order: dict[Path, int]) -> tuple[bool, int]:
         workspace = target.workspace or target.path.parent
-        # Resolve dependencies with the current pins before switching the
-        # project versions, and path-source projects before their dependents.
+        # Resolve dependencies with the current pins before switching versions.
         return target.is_runtime, uv_order.get(workspace, 0)
 
     def apply_project(batch: list[depsync.Manifest]) -> list[dict]:
@@ -470,21 +437,8 @@ def _apply_manifests(
             if manifest.kind == "uv":
                 workspace = manifest.workspace or manifest.path.parent
                 if targets := remaining_uv.pop(workspace, None):
-                    # Earlier path-source writes must not make this preview stale.
-                    applied = {
-                        path: text
-                        for result in results
-                        for path, text in result["originals"].items()
-                    }
-                    upcoming = [
-                        target
-                        for targets in remaining_uv.values()
-                        for target in targets
-                    ]
                     results.extend(
-                        depsync.write_reviewed_uv_workspace(
-                            workspace, targets, applied, upcoming
-                        )
+                        depsync.write_reviewed_uv_workspace(workspace, targets)
                     )
             else:
                 results.append(

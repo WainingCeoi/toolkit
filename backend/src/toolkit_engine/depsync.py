@@ -25,7 +25,6 @@ from .runtime_releases import RuntimeReleases
 from .uv_workspace import (
     find_uv_workspace,
     stage_uv_workspace,
-    uv_local_projects,
     uv_workspace_fingerprint,
 )
 
@@ -1089,43 +1088,22 @@ def _reviewed_uv_bumps(path: Path, preview: dict) -> list[Bump]:
 def write_reviewed_uv_workspace(
     workspace: Path,
     targets: list[tuple[Manifest, dict]],
-    applied: dict[str, str | None],
-    upcoming: list[tuple[Manifest, dict]],
 ) -> list[dict]:
-    """Relock reviewed changes in a copy before publishing the updated files.
-
-    ``applied`` holds the previous text of files this apply already rewrote in
-    other uv projects; they do not make this project's preview stale.
-    ``upcoming`` lists the reviewed uv targets this apply writes later, so the
-    lock already matches projects that reference each other through path sources.
-    """
+    """Relock reviewed changes in a copy before publishing the updated files."""
     results = [_write_result(manifest) for manifest, _ in targets]
     pending = []
-    reviewed = []
     for (manifest, preview), result in zip(targets, results, strict=True):
         result["error"] = preview["error"]
         if preview["bumps"]:
             pending.append((manifest.path, preview, result))
-        if not preview["error"]:
-            reviewed.append((manifest.path, preview, result))
-    # With no updates of its own, a project's existing lock is refreshed only
-    # to follow the path sources this apply rewrites.
-    owners = pending or reviewed[:1]
-    if not owners or not (pending or (workspace / "uv.lock").is_file()):
+    if not pending:
         return results
 
     originals: dict[str, str | None] = {}
     try:
-        fingerprint = owners[0][1]["uv_fingerprint"]
-        if uv_workspace_fingerprint(workspace, applied) != fingerprint:
+        fingerprint = pending[0][1]["uv_fingerprint"]
+        if uv_workspace_fingerprint(workspace) != fingerprint:
             raise ValueError(UV_PREVIEW_STALE)
-        if not pending and uv_workspace_fingerprint(workspace) == fingerprint:
-            local = uv_local_projects(workspace)
-            if not any(
-                preview["bumps"] and manifest.path.parent.resolve() in local
-                for manifest, preview in upcoming
-            ):
-                return results
         with stage_uv_workspace(workspace) as staged:
             edits = []
             for path, preview, result in pending:
@@ -1135,15 +1113,6 @@ def write_reviewed_uv_workspace(
                     raise ValueError(UV_PREVIEW_STALE)
                 apply_uv_bumps(staged_path, bumps)
                 edits.append((path, staged_path, result, preview["bumps"]))
-            for manifest, preview in upcoming:
-                relative = os.path.relpath(manifest.path.resolve(), workspace.resolve())
-                staged_path = Path(os.path.normpath(staged / relative))
-                # A later project reports its own problems when it is written.
-                with contextlib.suppress(OSError, ValueError):
-                    if preview["bumps"] and staged_path.is_file():
-                        apply_uv_bumps(
-                            staged_path, _reviewed_uv_bumps(staged_path, preview)
-                        )
             ok, log = uv_lock_refresh(str(staged))
             if not ok:
                 raise ValueError(f"uv lock failed:\n{_tail(log)}")
@@ -1155,7 +1124,7 @@ def write_reviewed_uv_workspace(
         snapshots = {
             path: path.read_bytes() if path.is_file() else None for path in changes
         }
-        if uv_workspace_fingerprint(workspace, applied) != fingerprint:
+        if uv_workspace_fingerprint(workspace) != fingerprint:
             raise ValueError(UV_PREVIEW_STALE)
         for path, content in changes.items():
             original = snapshots[path]
@@ -1172,12 +1141,10 @@ def write_reviewed_uv_workspace(
                 changed=changed,
                 originals={str(file): originals[str(file)] for file in changed},
             )
-        if not edits and originals:
-            owners[0][2].update(changed=[lock], originals=originals)
     except (OSError, ValueError) as exc:
         with contextlib.suppress(OSError):
             restore(originals)
-        for _, _, result in owners:
+        for _, _, result in pending:
             result["error"] = str(exc)
     return results
 

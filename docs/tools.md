@@ -59,22 +59,18 @@ When the selected folder contains multiple projects, scanning and applying
 process up to four independent projects at a time. A `backend/` and `frontend/`
 pair counts as one project, including inside a shared Git repository. Each
 project keeps its usual order, including updating dependencies before changing
-interpreter pins. Projects that share a workspace or lockfile run in sequence,
-as do projects linked through uv path sources when applying. Optional Git
-commits run in order after the updates finish.
+interpreter pins. Projects that share a workspace or lockfile run in sequence.
+Optional Git commits run in order after the updates finish.
 
 After applying, the result shows actual version changes by project and file.
 Open the notices to see any updates that failed, and the
 commit list to see the commit hashes and files.
 
-Scanning previews uv dependency upgrades. The project’s `uv.lock` is written
-only when you select **Apply** and there are uv dependency upgrades to apply.
-A uv project that refers to an upgraded project through a path source has its
-existing `uv.lock` refreshed as well, even with no upgrades of its own.
+Scanning previews uv dependency upgrades for individual projects and for
+workspaces with all members inside the workspace root. The project’s `uv.lock`
+is written only when you select **Apply** and there are uv dependency upgrades
+to apply.
 Temporary uv staging skips unreadable directories unrelated to resolution.
-If the directory before the first wildcard in an external member pattern
-is inaccessible (such as `../shared` in `../shared/*`), the scan reports
-its path and stops.
 Scanning refreshes pnpm lockfiles. To apply from the CLI or API, pass
 the reviewed scan's job ID as `scan_job_id` for the same folder.
 
