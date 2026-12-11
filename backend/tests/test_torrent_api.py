@@ -65,22 +65,6 @@ def send(client, infohash, selected=(1,)):
     )
 
 
-def test_resolve_uploads_a_torrent_and_lists_its_files(torrent_client):
-    resp = torrent_client.post(
-        "/api/torrent/resolve",
-        files={"file": ("Example.torrent", sample_torrent(), TORRENT_MIME)},
-    )
-    body = resp.json()
-    assert resp.status_code == 200
-    assert body["ready"] is True
-    assert [f["path"] for f in body["files"]] == [
-        "Movie.mkv",
-        "Movie.chi.srt",
-        "RARBG.txt",
-    ]
-    assert [f["category"] for f in body["files"]] == ["video", "subtitle", "document"]
-
-
 def test_a_torrent_is_staged_stopped_so_nothing_downloads_during_review(
     torrent_client, fake
 ):

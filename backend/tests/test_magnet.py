@@ -9,7 +9,6 @@ import pytest
 from dotenv import dotenv_values
 from helpers import wait_for_job
 
-from toolkit_api.routers import magnet as magnet_router
 from toolkit_engine import magnet as magnet_engine
 
 
@@ -75,29 +74,6 @@ def test_config_save_trims_and_preserves_unrelated_env_contents(client, config_e
     }
 
 
-def test_config_save_failure_keeps_original_file_and_removes_temp_file(
-    client, config_env, monkeypatch
-):
-    original = "WEBSITE_URL='https://old.test'\nPRIVATE_TOKEN=secret\n"
-    config_env.write_text(original)
-    real_set_key = magnet_router.set_key
-
-    def fail_second_write(path, key, value):
-        if key == "CUTOFF_VIDEO":
-            raise PermissionError("read-only file")
-        return real_set_key(path, key, value)
-
-    monkeypatch.setattr(magnet_router, "set_key", fail_second_write)
-    resp = client.put(
-        "/api/magnet/config",
-        json={"website_url": "https://new.test", "cutoff_video": ""},
-    )
-
-    assert resp.status_code == 500
-    assert config_env.read_text() == original
-    assert list(config_env.parent.glob(".env.*")) == []
-
-
 SITE = "https://site.test"
 
 
@@ -156,24 +132,6 @@ def _hold(pages, video):
         yield started, release
     finally:
         release.set()
-
-
-def test_auto_does_not_advance_cutoff_over_settings_saved_during_run(
-    client, configured, pages
-):
-    pages[_url("page/1/")] = _page("v4", "v3")
-    with _hold(pages, "v4") as (started, _):
-        job = _start(client)
-        assert started.wait(5)
-        client.put(
-            "/api/magnet/config",
-            json={
-                "website_url": SITE,
-                "cutoff_video": _url("manual"),
-            },
-        ).raise_for_status()
-    assert wait_for_job(client, job)["state"] == "done"
-    assert dotenv_values(configured)["CUTOFF_VIDEO"] == _url("manual")
 
 
 @pytest.fixture

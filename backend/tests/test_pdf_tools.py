@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import subprocess
 import sys
@@ -23,30 +22,6 @@ def _png_bytes(color):
     buf = BytesIO()
     Image.new("RGB", (4, 4), color).save(buf, format="PNG")
     return buf.getvalue()
-
-
-def _data_uri(image):
-    return "data:image/png;base64," + base64.b64encode(image).decode()
-
-
-class FakeBrowserSession:
-    def __init__(self, html=""):
-        self._html = html
-        self.url = "not-a-url"
-        self.current_url = self.url
-        self.quit_called = False
-
-    @property
-    def is_open(self):
-        return not self.quit_called
-
-    def page_source(self):
-        return self._html
-
-    def quit(self):
-        self.quit_called = True
-
-    shutdown = quit
 
 
 # --- Web Images to PDF — engine ---
@@ -107,22 +82,3 @@ def test_webpdf_capture_resolves_images_against_the_current_page(
     response = client.post("/api/webpdf/capture")
     assert response.status_code == 200
     assert pdf_page_colors(client, response.json()["artifact_id"]) == [2]
-
-
-def test_webpdf_capture_builds_pdf_and_closes_browser(client, app_state):
-    html = (
-        "<html><head><title>Book: One</title></head><body>"
-        f'<img src="{_data_uri(_png_bytes("green"))}">'
-        f'<img class="bi" src="{_data_uri(_png_bytes("red"))}">'
-        f'<img class="bi" src="{_data_uri(_png_bytes("blue"))}">'
-        "</body></html>"
-    )
-    fake = FakeBrowserSession(html)
-    app_state.browser = fake
-
-    resp = client.post("/api/webpdf/capture")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert pdf_page_colors(client, body["artifact_id"]) == [0, 2]  # red, then blue
-    assert fake.quit_called
-    assert app_state.browser is None

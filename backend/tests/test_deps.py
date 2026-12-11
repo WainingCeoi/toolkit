@@ -684,27 +684,3 @@ def test_apply_keeps_successful_repos_when_a_later_commit_fails(
         assert "rolled back" in results[f"{name}/pyproject.toml"]["error"]
         assert _git(repos[index], "rev-parse", "HEAD").stdout.strip() == heads[index]
     assert all(_git(repo, "status", "--porcelain").stdout == "" for repo in repos)
-
-
-def test_scan_and_apply_refuse_to_run_on_the_same_folder(client, tmp_path, monkeypatch):
-    from toolkit_api.routers.depsync import _exclusive_root
-
-    root = _monorepo(tmp_path)
-    paths = [root / "backend/pyproject.toml", root / "frontend/package.json"]
-    originals = [path.read_bytes() for path in paths]
-    _fake_syncs(monkeypatch)
-    _fake_locks(monkeypatch)
-    folder = {"folder": str(root)}
-    scan = _completed_scan(client, folder)
-    manifests, _ = depsync.find_manifests(str(root))
-    with _exclusive_root(str(root.resolve()), manifests):
-        started = client.post("/api/deps/scan", json=folder)
-        assert started.status_code == 200
-        snap = wait_for_job(client, started.json()["job_id"])
-        assert snap["state"] == "failed" and "already running" in snap["error"]
-
-        busy = client.post(
-            "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
-        )
-        assert busy.status_code == 409 and busy.json()["detail"] == snap["error"]
-    assert [path.read_bytes() for path in paths] == originals

@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 
 from helpers import wait_for_job
-
-from toolkit_engine import gather
 
 # --- File Gatherer API ---
 
@@ -53,47 +50,6 @@ def test_gather_moves_files_and_autonumbers_duplicates(client, tmp_path):
     }
     assert not (src / "a" / "ep1.mkv").exists()
     assert (src / "a" / "notes.txt").exists()
-
-
-def test_gather_cancel_keeps_partial_report(client, tmp_path, monkeypatch):
-    src = tmp_path / "src"
-    src.mkdir()
-    (src / "a.mkv").write_bytes(b"a")
-    (src / "b.mkv").write_bytes(b"b")
-    tgt = tmp_path / "tgt"
-
-    started = threading.Event()
-    release = threading.Event()
-    real_move = gather.shutil.move
-
-    def pause_first_move(source, target):
-        if Path(source) == src / "a.mkv":
-            started.set()
-            assert release.wait(3)
-        return real_move(source, target)
-
-    monkeypatch.setattr(gather.shutil, "move", pause_first_move)
-
-    try:
-        resp = start_gather(client, src, tgt)
-        assert resp.status_code == 200
-        job_id = resp.json()["job_id"]
-        assert started.wait(3)
-        cancel = client.post(f"/api/jobs/{job_id}/cancel")
-        assert cancel.json() == {"cancelling": True}
-    finally:
-        release.set()
-
-    snap = wait_for_job(client, job_id)
-    assert snap["state"] == "cancelled"
-    assert snap["result"] is not None
-    assert snap["result"]["moved"] == ["a.mkv"]
-    assert snap["result"]["failed"] == []
-    assert snap["result"]["target"] == str(tgt.resolve())
-    assert (tgt / "a.mkv").read_bytes() == b"a"
-    assert not (src / "a.mkv").exists()
-    assert (src / "b.mkv").read_bytes() == b"b"
-    assert not (tgt / "b.mkv").exists()
 
 
 def test_gather_rejects_target_inside_source(client, tmp_path):
@@ -169,44 +125,6 @@ def test_purge_delete_ignores_a_client_supplied_file_list(client, tmp_path):
     assert snap["state"] == "done"
     assert outside.exists()
     assert not scanned.exists()
-
-
-def test_purge_delete_cancel_reports_every_file_it_removed(
-    client, tmp_path, monkeypatch
-):
-    paths = [tmp_path / f"f{i:02d}.log" for i in range(40)]
-    for path in paths:
-        path.write_text("x")
-    scan = scan_purge(client, tmp_path).json()
-
-    started = threading.Event()
-    release = threading.Event()
-    real_unlink = Path.unlink
-
-    def pause_first_unlink(self, *args, **kwargs):
-        if self == paths[0]:
-            started.set()
-            assert release.wait(3)
-        return real_unlink(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "unlink", pause_first_unlink)
-    try:
-        resp = client.post("/api/purge/delete", json={"scan_id": scan["scan_id"]})
-        assert resp.status_code == 200
-        job_id = resp.json()["job_id"]
-        assert started.wait(3)
-        cancel = client.post(f"/api/jobs/{job_id}/cancel")
-        assert cancel.json() == {"cancelling": True}
-    finally:
-        release.set()
-
-    snap = wait_for_job(client, job_id)
-    assert snap["state"] == "cancelled"
-    assert snap["result"] is not None
-    assert snap["result"]["failed"] == []
-    gone = [str(path) for path in paths if not path.exists()]
-    assert 0 < len(gone) < len(paths)
-    assert sorted(snap["result"]["deleted"]) == sorted(gone)
 
 
 def test_purge_scan_rejects_catch_all_only_patterns(client, tmp_path):

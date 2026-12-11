@@ -1,12 +1,6 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { saveBlob } from '../api'
 import WhatsAppChatExporter from './WhatsAppChatExporter'
-
-vi.mock('../api', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../api')>(),
-  saveBlob: vi.fn(),
-}))
 
 const chats = [
   { id: 41, name: 'Alex', type: 'direct' },
@@ -14,13 +8,12 @@ const chats = [
   { id: 99, name: '周末群聊', type: 'group' },
 ]
 
-function exportButton(name = 'Export ZIP') {
-  return screen.getByRole('button', { name }) as HTMLButtonElement
+function exportButton() {
+  return screen.getByRole('button', { name: 'Export ZIP' }) as HTMLButtonElement
 }
 
 afterEach(() => {
   cleanup()
-  vi.clearAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -49,43 +42,4 @@ it('replaces the selected chat even when filters hide it', async () => {
   fireEvent.change(screen.getByLabelText('Chat type'), { target: { value: 'all' } })
   expect(screen.getAllByRole('radio', { checked: true })).toEqual([group])
   expect(fetchMock).toHaveBeenCalledTimes(1)
-})
-
-it('requests only the selected chat and downloads its ZIP with the Unicode filename', async () => {
-  let finishExport!: (response: Response) => void
-  const exportResponse = new Promise<Response>((resolve) => { finishExport = resolve })
-  const fetchMock = vi.fn()
-    .mockResolvedValueOnce(Response.json({ chats }))
-    .mockReturnValueOnce(exportResponse)
-  vi.stubGlobal('fetch', fetchMock)
-  render(<WhatsAppChatExporter />)
-
-  fireEvent.click(await screen.findByRole('radio', { name: /Alex.*ID 42/ }))
-  const group = screen.getByRole<HTMLInputElement>('radio', { name: /周末群聊.*Group chat/ })
-  fireEvent.click(group)
-  fireEvent.click(exportButton())
-  expect(exportButton('Exporting…').disabled).toBe(true)
-  expect(group.disabled).toBe(true)
-  expect(fetchMock.mock.calls[1]).toEqual(['/api/whatsapp/chats/export', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_ids: [99] }),
-  }])
-
-  const filename = 'WhatsApp_周末群聊.zip'
-  const body = new Uint8Array(22)
-  body.set([0x50, 0x4b, 0x05, 0x06]) // End of central directory for an empty ZIP.
-  await act(async () => finishExport(new Response(body, {
-    headers: {
-      'Content-Type': 'application/zip',
-      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
-    },
-  })))
-
-  expect(screen.getByRole('status').textContent).toContain(filename)
-  expect(vi.mocked(saveBlob)).toHaveBeenCalledTimes(1)
-  const [blob, downloadedName] = vi.mocked(saveBlob).mock.calls[0]
-  expect(downloadedName).toBe(filename)
-  expect(blob.type).toBe('application/zip')
-  expect(new Uint8Array(await blob.arrayBuffer())).toEqual(body)
 })

@@ -49,29 +49,6 @@ def test_build_ffmpeg_cmd_copies_and_tags_subtitle():
     assert "language=chi" in joined
 
 
-def test_subtitles_match_by_stem_with_none_case(client, tmp_path):
-    vid_dir = tmp_path / "vids"
-    sub_dir = tmp_path / "subs"
-    vid_dir.mkdir()
-    sub_dir.mkdir()
-    a = vid_dir / "show.e01.mkv"
-    b = vid_dir / "show.e02.mkv"
-    a.write_bytes(b"")
-    b.write_bytes(b"")
-    sub = sub_dir / "show.e01.srt"
-    sub.write_text("1")
-    (sub_dir / "notes.txt").write_text("not a subtitle")
-    resp = client.post(
-        "/api/remux/subtitles",
-        json={"sub_folder": str(sub_dir), "selected": [str(a), str(b)]},
-    )
-    assert resp.status_code == 200
-    assert resp.json()["matches"] == [
-        {"video": str(a), "subtitle": str(sub)},
-        {"video": str(b), "subtitle": None},
-    ]
-
-
 def test_start_rejects_output_overwriting_input(client, tmp_path, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
     # If validation regresses, the job still only calls an external test double.

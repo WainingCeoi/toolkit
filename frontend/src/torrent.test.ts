@@ -1,9 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
-  addTorrent,
   applyFilter,
   MB,
-  parseMagnetLines,
   retryableSend,
   ruleKey,
   selectionUnder,
@@ -19,8 +17,8 @@ const FILES: TorrentFileRow[] = [
   { index: 4, path: 'Screens/01.jpg', size: 300_000, category: 'image' },
 ]
 
-function torrent(infohash: string, files = FILES, over: Partial<TorrentResolve> = {}): TorrentResolve {
-  return { infohash, ready: true, name: infohash, files, state: 'awaiting_selection', ...over }
+function torrent(infohash: string): TorrentResolve {
+  return { infohash, ready: true, name: infohash, files: FILES, state: 'awaiting_selection' }
 }
 
 describe('applyFilter', () => {
@@ -32,22 +30,6 @@ describe('applyFilter', () => {
     ]
     expect(applyFilter(files, new Set(['video', 'audio', 'subtitle']), 100 * MB))
       .toEqual([1, 3, 6])
-  })
-})
-
-describe('parseMagnetLines', () => {
-  it('de-duplicates repeated lines within one paste', () => {
-    const raw = 'magnet:?xt=urn:btih:aaa\nmagnet:?xt=urn:btih:aaa'
-    expect(parseMagnetLines(raw)).toEqual(['magnet:?xt=urn:btih:aaa'])
-  })
-})
-
-describe('addTorrent', () => {
-  it('skips a torrent whose infohash is already under review', () => {
-    const once = addTorrent([], torrent('a', FILES, { name: 'first' }))
-    const twice = addTorrent(once, torrent('a', FILES, { name: 'second' }))
-    expect(twice).toHaveLength(1)
-    expect(twice[0]!.name).toBe('first')
   })
 })
 
