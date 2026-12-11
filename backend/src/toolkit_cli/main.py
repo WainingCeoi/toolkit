@@ -131,10 +131,16 @@ def call_operation(client, op, mounted_path, args):
                 fields.append((key, (Path(path).name, stream)))
             inputs["files"] = fields
         with client.request(op.method, mounted_path, **inputs) as response:
-            result = read_response(response, args.output, args.force)
+            result, is_json = read_response(response, args.output, args.force)
     if args.wait and isinstance(result, dict) and result.get("job_id"):
         return print_job(
             client.wait(result["job_id"], output=args.output, force=args.force)
+        )
+    if is_json and args.output is not None:
+        raise CliError(
+            "The response is JSON. -o applies to file responses or to --wait "
+            "on a job with an artifact.",
+            2,
         )
     print(json.dumps(result, ensure_ascii=False))
     return 0

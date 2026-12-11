@@ -1,7 +1,5 @@
 """HTTP requests, job polling and local downloads for the Toolkit CLI."""
 
-import ctypes
-import errno
 import json
 import math
 import os
@@ -36,24 +34,6 @@ def _media_type(response: requests.Response) -> str:
     return header.split(";", 1)[0].strip().lower()
 
 
-def _publish_new(temporary: Path, output: Path) -> None:
-    """Publish a completed download without racing another writer for its name."""
-    if os.name == "nt":
-        os.rename(temporary, output)  # On Windows an existing target is refused.
-        return
-    if sys.platform == "darwin":
-        # macOS <sys/stdio.h>: renamex_np(from, to, RENAME_EXCL).
-        rename = ctypes.CDLL(None, use_errno=True).renamex_np
-        rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-        if rename(os.fsencode(temporary), os.fsencode(output), 0x00000004) == 0:
-            return
-        error = ctypes.get_errno()
-        if error not in (errno.ENOTSUP, errno.EOPNOTSUPP):
-            raise OSError(error, os.strerror(error), output)
-    # On other POSIX systems or mounts, an exclusive hard link is also atomic.
-    os.link(temporary, output)
-
-
 def save_download(response: requests.Response, output: Path, force: bool) -> dict:
     check_output(output, force)
     temporary = None
@@ -63,14 +43,8 @@ def save_download(response: requests.Response, output: Path, force: bool) -> dic
             for chunk in response.iter_content(chunk_size=128 * 1024):
                 target.write(chunk)
             size = target.tell()
-        if force:
-            os.replace(temporary, output)
-        else:
-            _publish_new(temporary, output)
-    except FileExistsError as exc:
-        raise CliError(
-            f"File exists: {output}. Use --force to overwrite it.", 2
-        ) from exc
+        check_output(output, force)
+        os.replace(temporary, output)
     except requests.RequestException:
         raise  # Network errors are OSErrors too. Diagnose them at the request.
     except OSError as exc:
@@ -90,13 +64,13 @@ def _json(response: requests.Response):
 
 def read_response(response: requests.Response, output: Path | None, force: bool):
     if response.status_code in {204, 205} or response.request.method == "HEAD":
-        return None
+        return None, False
     media = _media_type(response)
     if media == "application/json" or media.endswith("+json"):
-        return _json(response)
+        return _json(response), True
     if output is None:
         raise CliError(f"Response type {media} requires -o FILE.", 2)
-    return save_download(response, output, force)
+    return save_download(response, output, force), False
 
 
 def _api_error(response: requests.Response) -> CliError:
