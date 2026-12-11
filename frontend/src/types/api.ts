@@ -317,7 +317,6 @@ export interface ApplyTargetResult {
   kind: string
   written: number
   bumps: Bump[]
-  skipped: { name: string; reason: string }[]
   error: string | null
 }
 

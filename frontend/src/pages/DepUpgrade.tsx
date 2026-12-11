@@ -158,7 +158,7 @@ function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanRe
     const scanned = scannedFiles.get(target.rel)
     return [{ ...target, project: scanned?.project, project_rel: scanned?.project_rel }]
   })
-  const attention = result.results.filter((target) => target.error || target.skipped.length > 0)
+  const attention = result.results.filter((target) => target.error)
   const total = result.written_total
 
   return (
@@ -175,14 +175,7 @@ function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanRe
               {attention.map((target) => (
                 <li key={target.rel}>
                   <strong>{target.rel}</strong>
-                  {target.error && <p className="dep-apply-error">{target.error}</p>}
-                  {target.skipped.length > 0 && (
-                    <ul>
-                      {target.skipped.map(({ name, reason }) => (
-                        <li key={name}>Skipped <strong>{name}</strong> — {reason}</li>
-                      ))}
-                    </ul>
-                  )}
+                  <p className="dep-apply-error">{target.error}</p>
                 </li>
               ))}
             </ul>
@@ -284,7 +277,7 @@ export default function DepUpgrade() {
 
             <div className="action-summary">
               <strong>uv lockfiles update on Apply</strong>
-              <p>The scan previews uv upgrades, refreshes npm and pnpm lockfiles, and checks pinned interpreters for newer patches.</p>
+              <p>The scan previews uv upgrades, refreshes pnpm lockfiles, and checks pinned interpreters for newer patches.</p>
             </div>
 
             <Button

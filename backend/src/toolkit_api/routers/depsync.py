@@ -104,17 +104,11 @@ class BumpOut(BaseModel):
     major: bool
 
 
-class SkippedOut(BaseModel):
-    name: str
-    reason: str
-
-
 class TargetResultOut(BaseModel):
     rel: str
     kind: str
     written: int
     bumps: list[BumpOut]
-    skipped: list[SkippedOut]
     error: str | None = None
 
 
@@ -276,7 +270,7 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
     """Scan a project tree for package updates and interpreter patches.
 
     Supply an absolute folder. The scan previews uv updates and refreshes
-    npm and pnpm lockfiles. Review the job result, then pass its job_id as
+    pnpm lockfiles. Review the job result, then pass its job_id as
     scan_job_id to POST /deps/apply.
     """
     manifests, err = depsync.find_manifests(req.folder)
@@ -566,7 +560,6 @@ def _apply_manifests(
                 "kind": target["kind"],
                 "written": 0,
                 "bumps": [],
-                "skipped": [],
                 "error": target["error"]
                 or (depsync.PREVIEW_STALE if target["bumps"] else None),
             }
@@ -579,7 +572,6 @@ def _apply_manifests(
                 kind=r["kind"],
                 written=r["written"],
                 bumps=[BumpOut(**b) for b in r["bumps"]],
-                skipped=[SkippedOut(**s) for s in r["skipped"]],
                 error=r["error"],
             )
             for r in results

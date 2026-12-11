@@ -11,7 +11,7 @@
 | Doc to Markdown | Convert PDFs, Office documents, and images into Markdown text. |
 | Cache Purge | Find cache and junk files, review the results, then delete them. |
 | Photos Library Filter | Create a copy of a Photos library without its caches, preserving originals and edits. |
-| Dependency Upgrader | Review and apply uv, npm, and pnpm package updates and Python and Node.js interpreter patches, with an optional commit. |
+| Dependency Upgrader | Review and apply uv and pnpm package updates and Python and Node.js interpreter patches, with an optional commit. |
 | WhatsApp Chat Exporter | Export one WhatsApp chat as a ZIP with JSONL, replies, reactions, and local attachments. |
 | Optimized-IP Subscription | Replace server addresses in proxy configurations and generate subscription links. |
 
@@ -49,7 +49,7 @@ and are saved to `backend/.env`; automatic runs keep the stopping point updated.
 Scan results are grouped by project, even when you scan just one project.
 Groups with proposed updates or scan errors open by default. Expand an
 up-to-date project to see the checked files grouped by directory. **Apply**
-uses the proposed updates from the whole scan. For npm, pnpm, and interpreter
+uses the proposed updates from the whole scan. For pnpm and interpreter
 pins, it writes the reviewed versions. If a reviewed entry has changed, Apply
 reports that file as stale and asks you to scan again.
 If the result belongs to another folder, the page prompts you to scan the
@@ -64,7 +64,7 @@ as do projects linked through uv path sources when applying. Optional Git
 commits run in order after the updates finish.
 
 After applying, the result shows actual version changes by project and file.
-Open the notices to see any updates that failed or were skipped, and the
+Open the notices to see any updates that failed, and the
 commit list to see the commit hashes and files.
 
 Scanning previews uv dependency upgrades. The project’s `uv.lock` is written
@@ -75,22 +75,17 @@ Temporary uv staging skips unreadable directories unrelated to resolution.
 If the directory before the first wildcard in an external member pattern
 is inaccessible (such as `../shared` in `../shared/*`), the scan reports
 its path and stops.
-Scanning refreshes npm and pnpm lockfiles. To apply from the CLI or API, pass
+Scanning refreshes pnpm lockfiles. To apply from the CLI or API, pass
 the reviewed scan's job ID as `scan_job_id` for the same folder.
 
-Scanning skips members of Yarn and Bun workspaces, including when the selected
-folder is a member.
-
-For npm and pnpm, only entries in `dependencies`, `devDependencies`, and
+Scanning treats every `package.json` with a dependency table as a pnpm project.
+Only entries in `dependencies`, `devDependencies`, and
 `optionalDependencies` written as `1.2.3`, `^1.2.3`, `~1.2.3`, or `>=1.2.3`
 are upgraded. Anything else is left unchanged and is not listed, including
 `peerDependencies`, partial versions such as `^1.2` or `1.x`, pnpm `catalog:`
 entries (and the catalog versions in `pnpm-workspace.yaml`), `workspace:`
 links, aliases, dist-tags, URLs, and compound ranges.
-For stable version declarations, npm and pnpm propose only stable releases.
-For npm projects, missing `npm outdated` entries are checked against the
-project's configured registry, even without `node_modules`. A failed lookup is
-reported on that project's manifest.
+For stable version declarations, pnpm upgrades use only stable releases.
 
 Dependency Upgrader checks exact interpreter pins in `.python-version`,
 `.node-version`, and `.nvmrc`. It proposes the newest available stable patch
