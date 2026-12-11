@@ -35,7 +35,8 @@ The first conversion can take longer while MinerU downloads its models.
 The converter uses MinerU 4's local parsing tiers: Standard by default for PDFs
 and images, or native Flash parsing for Office files. Basic uses smaller OCR,
 table, and formula models; Advanced spends more time on difficult layouts.
-To omit this converter, use the [`EXTRAS=` option](development.md#commands).
+To hide Doc to Markdown, set `TOOLKIT_DISABLED_TOOLS=doc-to-markdown` in
+`backend/.env` and restart Toolkit.
 
 ## Magnet Scraper
 

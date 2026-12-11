@@ -65,14 +65,14 @@ export default function DocToMarkdown() {
       )}
       {health && !health.mineru && (
         <div className="note warn">
-          Missing required tool: MinerU. Install it with{' '}
-          <code>uv sync --extra docmd</code> in <code>backend/</code>, then reload.
+          MinerU is missing. Run <code>make dev</code> from the project root to reinstall
+          the locked dependencies, then reload.
         </div>
       )}
       {health && health.mineru && !health.backend_ready && (
         <div className="note warn">
-          MinerU is installed but its conversion backend isn&apos;t. Run{' '}
-          <code>uv sync --extra docmd</code> in <code>backend/</code>, then reload.
+          The MinerU conversion backend is missing. Run <code>make dev</code> from the project
+          root to reinstall the locked dependencies, then reload.
         </div>
       )}
 

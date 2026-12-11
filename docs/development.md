@@ -15,7 +15,7 @@ Run these commands from the project root after installing the
 Use `make dev PORT=9000 FRONTEND_PORT=5174` to change either port. Both services
 bind to loopback. If a requested port is occupied, choose another port or stop
 the process using it. Vite's API proxy and the backend's development CORS origins
-follow these settings. Use `EXTRAS=` with `make dev` or `make init` to omit MinerU.
+follow these settings.
 
 After editing `backend/pyproject.toml`, run `make dev` to refresh the environment.
 Commit any resulting changes to `backend/uv.lock` with the project metadata.

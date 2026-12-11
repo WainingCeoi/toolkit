@@ -74,7 +74,10 @@ def convert(
     if mineru_cmd is None:
         raise HTTPException(
             status_code=400,
-            detail="Missing required tool: MinerU (`uv sync --extra docmd`).",
+            detail=(
+                "MinerU is missing. Run `make dev` from the project root "
+                "to reinstall the locked dependencies."
+            ),
         )
 
     # Uploads are request-scoped: read them all before returning.

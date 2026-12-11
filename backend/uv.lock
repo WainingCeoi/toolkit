@@ -3,15 +3,15 @@ revision = 5
 requires-python = ">=3.14"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_machine != 'ARM64' and platform_machine != 'aarch64' and platform_machine != 'arm64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version >= '3.15' and ((platform_machine == 'ARM64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32') or (platform_machine == 'aarch64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32') or (platform_machine == 'arm64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'))",
     "python_full_version < '3.15' and platform_machine != 'ARM64' and platform_machine != 'aarch64' and platform_machine != 'arm64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'",
     "platform_machine != 'ARM64' and platform_machine != 'aarch64' and platform_machine != 'arm64' and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
     "platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'emscripten' and sys_platform != 'win32'",
-    "python_full_version >= '3.15' and ((platform_machine == 'ARM64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32') or (platform_machine == 'aarch64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32') or (platform_machine == 'arm64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'))",
     "python_full_version < '3.15' and ((platform_machine == 'ARM64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32') or (platform_machine == 'aarch64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32') or (platform_machine == 'arm64' and platform_python_implementation != 'PyPy' and sys_platform == 'win32'))",
     "(platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'arm64') and platform_python_implementation == 'PyPy' and sys_platform == 'win32'",
 ]
@@ -2643,6 +2643,7 @@ dependencies = [
     { name = "ffmpeg-progress-yield" },
     { name = "ffmpeg-python" },
     { name = "lxml" },
+    { name = "mineru" },
     { name = "packaging" },
     { name = "pillow" },
     { name = "pillow-heif" },
@@ -2657,11 +2658,6 @@ dependencies = [
     { name = "sse-starlette" },
     { name = "uvicorn" },
     { name = "webdriver-manager" },
-]
-
-[package.optional-dependencies]
-docmd = [
-    { name = "mineru" },
 ]
 
 [package.dev-dependencies]
@@ -2679,7 +2675,7 @@ requires-dist = [
     { name = "ffmpeg-progress-yield", specifier = ">=1.1.4" },
     { name = "ffmpeg-python", specifier = ">=0.2.0" },
     { name = "lxml", specifier = ">=6.2.1" },
-    { name = "mineru", marker = "extra == 'docmd'", specifier = ">=4.4.3" },
+    { name = "mineru", specifier = ">=4.4.3" },
     { name = "packaging", specifier = ">=26.4" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "pillow-heif", specifier = ">=1.9.0" },
@@ -2695,7 +2691,6 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.56.0" },
     { name = "webdriver-manager", specifier = ">=4.1.2" },
 ]
-provides-extras = ["docmd"]
 
 [package.metadata.requires-dev]
 dev = [
