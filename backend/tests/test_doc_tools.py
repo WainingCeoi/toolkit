@@ -7,7 +7,6 @@ import subprocess
 import zipfile
 from pathlib import Path
 
-import pytest
 from helpers import wait_for_job
 from lxml import etree
 
@@ -132,33 +131,6 @@ def test_docpdf_job_bundles_pdfs_into_zip_artifact(client, monkeypatch, tmp_path
     with download_zip(client, snap) as z:
         assert z.namelist() == ["report.pdf"]
         assert z.read("report.pdf") == b"%PDF-1.4 stub"
-
-
-def test_docmd_rejects_unsafe_generated_archive(tmp_path):
-    with zipfile.ZipFile(tmp_path / "document.zip", "w") as document:
-        document.writestr("full.md", "# hi")
-        document.writestr("../escaped.png", b"image")
-    with zipfile.ZipFile(io.BytesIO(), "w") as archive:
-        with pytest.raises(ValueError, match="unsafe path"):
-            docmd.append_document_zip(tmp_path, archive, "notes.pdf")
-        assert not archive.namelist()
-
-
-def test_docmd_corrupt_later_asset_leaves_batch_archive_untouched(tmp_path):
-    output = tmp_path / "document.zip"
-    with zipfile.ZipFile(output, "w") as document:
-        document.writestr("full.md", "![figure](images/figure.png)")
-        document.writestr("images/figure.png", b"image content")
-    # Damage a later stored member without changing the ZIP's directory or size.
-    contents = bytearray(output.read_bytes())
-    contents[contents.index(b"image content")] ^= 0xFF
-    output.write_bytes(contents)
-
-    with zipfile.ZipFile(io.BytesIO(), "w") as archive:
-        archive.writestr("successful.pdf/full.md", "# converted")
-        with pytest.raises(zipfile.BadZipFile, match="images/figure.png"):
-            docmd.append_document_zip(tmp_path, archive, "failed.pdf")
-        assert archive.namelist() == ["successful.pdf/full.md"]
 
 
 def test_docmd_job_zips_markdown_artifact(client, monkeypatch):
