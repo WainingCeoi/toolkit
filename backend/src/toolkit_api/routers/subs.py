@@ -198,11 +198,6 @@ def delete_subscription(sub_id: str, store: StoreDep) -> dict:
     return {"ok": True}
 
 
-@router.get("/{sub_id}/urls")
-def subscription_urls(sub_id: str, request: Request) -> dict[str, str]:
-    return _build_urls(sub_id, request)
-
-
 @router.get("/{sub_id}/render")
 def render_subscription(
     sub_id: str, request: Request, store: StoreDep, target: str = "raw"
