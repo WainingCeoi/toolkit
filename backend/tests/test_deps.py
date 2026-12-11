@@ -118,6 +118,13 @@ def _npm_project(root, package=PACKAGE_JSON):
     return root
 
 
+def _completed_scan(client, folder):
+    job_id = client.post("/api/deps/scan", json=folder).json()["job_id"]
+    snapshot = wait_for_job(client, job_id)
+    assert snapshot["state"] == "done", snapshot
+    return job_id
+
+
 # --- Discovery ---
 
 
@@ -215,14 +222,15 @@ def test_member_scan_respects_yarn_and_bun_workspace_ownership(tmp_path):
 
 
 def test_resolved_versions_drops_forked_packages(tmp_path):
-    (tmp_path / "uv.lock").write_text(
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
         "version = 1\n"
         '[[package]]\nname = "foo"\nversion = "1.5"\n'
         '[[package]]\nname = "foo"\nversion = "2.0"\n'
         '[[package]]\nname = "bar"\nversion = "3.0"\n',
         encoding="utf-8",
     )
-    resolved, err = depsync.resolved_versions(str(tmp_path))
+    resolved, err = depsync._resolved_uv_versions(lock)
     assert err is None and "foo" not in resolved and resolved["bar"] == "3.0"
 
 
@@ -374,31 +382,14 @@ def _fake_locks(monkeypatch, *, uv_requirement=None):
         return True, "Resolved 3 packages"
 
     monkeypatch.setattr(depsync, "uv_lock_refresh", fake_uv_lock)
-    monkeypatch.setattr(depsync, "npm_latest", lambda folder: (LATEST, None))
     monkeypatch.setattr(depsync, "npm_lock_refresh", lambda folder: (True, "ok"))
-
-
-def test_write_manifest_uv_rolls_back_when_relock_fails(tmp_path, monkeypatch):
-    root = _uv_project(tmp_path)
-    package, lock = root / "pyproject.toml", root / "uv.lock"
-    before = package.read_bytes(), lock.read_bytes()
-
-    def fail(_folder):
-        assert package.read_bytes() != before[0]
-        lock.write_bytes(b"partial resolution")
-        return False, "no solution"
-
-    monkeypatch.setattr(depsync, "uv_lock_refresh", fail)
-    result = depsync.write_manifest(depsync.Manifest(package, "uv", package.name))
-    assert "no solution" in result["error"]
-    assert result["written"] == 0 and result["changed"] == []
-    assert (package.read_bytes(), lock.read_bytes()) == before
 
 
 def test_write_manifest_npm_skips_peer_conflicts_and_keeps_the_rest(
     tmp_path, monkeypatch
 ):
     root = _npm_project(tmp_path / "web")
+    monkeypatch.setattr(depsync, "run_npm_upgrade", lambda *_: (True, "ok"))
     monkeypatch.setattr(depsync, "npm_latest", lambda folder: (LATEST, None))
     calls = {"n": 0}
 
@@ -415,7 +406,7 @@ def test_write_manifest_npm_skips_peer_conflicts_and_keeps_the_rest(
 
     monkeypatch.setattr(depsync, "npm_lock_refresh", fake_refresh)
     manifest = depsync.Manifest(root / "package.json", "npm", "package.json")
-    result = depsync.write_manifest(manifest)
+    result = depsync.write_manifest(manifest, preview=depsync.scan_manifest(manifest))
 
     assert result["error"] is None
     assert [s["name"] for s in result["skipped"]] == ["eslint"]
@@ -430,6 +421,7 @@ def test_write_manifest_npm_rolls_back_when_no_culprit_is_named(tmp_path, monkey
     lock = tmp_path / "package-lock.json"
     lock.write_bytes(b'{"lockfileVersion":3}')
     before = package.read_bytes(), lock.read_bytes()
+    monkeypatch.setattr(depsync, "run_npm_upgrade", lambda *_: (True, "ok"))
     monkeypatch.setattr(depsync, "npm_latest", lambda _: (LATEST, None))
 
     def fail(_folder):
@@ -438,7 +430,8 @@ def test_write_manifest_npm_rolls_back_when_no_culprit_is_named(tmp_path, monkey
         return False, "network is down"
 
     monkeypatch.setattr(depsync, "npm_lock_refresh", fail)
-    result = depsync.write_manifest(depsync.Manifest(package, "npm", package.name))
+    manifest = depsync.Manifest(package, "npm", package.name)
+    result = depsync.write_manifest(manifest, preview=depsync.scan_manifest(manifest))
     assert "network is down" in result["error"]
     assert result["written"] == 0 and result["changed"] == []
     assert (package.read_bytes(), lock.read_bytes()) == before
@@ -499,6 +492,7 @@ def test_pnpm_apply_restores_workspace_lock_and_manifest_on_failure(
     member, lock = _pnpm_member(tmp_path)
     [manifest], _ = depsync.find_manifests(str(member))
     original_lock = lock.read_bytes()
+    monkeypatch.setattr(depsync, "run_pnpm_upgrade", lambda *_: (True, "ok"))
     monkeypatch.setattr(depsync, "pnpm_latest", lambda _: ({"react": "19.1.0"}, None))
 
     def refresh(target):
@@ -508,7 +502,7 @@ def test_pnpm_apply_restores_workspace_lock_and_manifest_on_failure(
 
     monkeypatch.setattr(depsync, "pnpm_lock_refresh", refresh)
 
-    result = depsync.write_manifest(manifest)
+    result = depsync.write_manifest(manifest, preview=depsync.scan_manifest(manifest))
 
     assert result["error"] and "resolution failed" in result["error"]
     assert result["written"] == 0 and result["changed"] == []
@@ -607,6 +601,10 @@ def test_failed_node_update_restores_all_three_files(
     client, node_workspace, monkeypatch, failure
 ):
     pin, package, lock = node_workspace(with_dependency=failure == "commit")
+    # Keep the working lock clean during scan so only apply changes are rolled back.
+    monkeypatch.setattr(depsync, "run_pnpm_upgrade", lambda *_: (True, "ok"))
+    folder = {"folder": str(pin.parent)}
+    scan = _completed_scan(client, folder)
     before = {path: path.read_bytes() for path in (pin, package, lock)}
     if failure == "lock":
         monkeypatch.setenv("FAIL_TEST_PNPM_REFRESH", "1")
@@ -619,7 +617,7 @@ def test_failed_node_update_restores_all_three_files(
         reason = "Permission denied"
 
     applied = client.post(
-        "/api/deps/apply", json={"folder": str(pin.parent), "commit": True}
+        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": True}
     ).json()
     runtime = next(t for t in applied["results"] if t["kind"] == "node")
     assert applied["written_total"] == 0 and reason in runtime["error"], applied
@@ -748,10 +746,13 @@ def test_apply_serializes_projects_sharing_a_pnpm_lock(client, tmp_path, monkeyp
             lock.write_text("alpha\nbeta\n", encoding="utf-8")
         return True, "Resolved"
 
+    monkeypatch.setattr(depsync, "run_pnpm_upgrade", lambda *_: (True, "ok"))
     monkeypatch.setattr(depsync, "pnpm_latest", lambda _: ({"react": "19.1.0"}, None))
     monkeypatch.setattr(depsync, "pnpm_lock_refresh", refresh)
+    folder = {"folder": str(tmp_path)}
+    scan = _completed_scan(client, folder)
     response = client.post(
-        "/api/deps/apply", json={"folder": str(tmp_path), "commit": False}
+        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
     )
 
     assert response.status_code == 200
@@ -784,8 +785,10 @@ def test_runtime_updates_only_choose_compatible_stable_patches(
         (["22.22.8", "22.22.11-rc.1", "22.23.1", "22.22.10", "23.22.20"], None),
     )
 
-    started = client.post("/api/deps/scan", json={"folder": str(project)})
-    snap = wait_for_job(client, started.json()["job_id"])
+    folder = {"folder": str(project)}
+    started = client.post("/api/deps/scan", json=folder)
+    scan = started.json()["job_id"]
+    snap = wait_for_job(client, scan)
     assert snap["state"] == "done"
     assert {t["rel"]: t["bumps"][0]["new"] for t in snap["result"]["targets"]} == {
         ".nvmrc": "v22.22.10",
@@ -794,7 +797,7 @@ def test_runtime_updates_only_choose_compatible_stable_patches(
     assert python.read_text(encoding="utf-8") == "3.14.7\n"
 
     applied = client.post(
-        "/api/deps/apply", json={"folder": str(project), "commit": False}
+        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
     )
 
     assert applied.json()["written_total"] == 2
@@ -985,10 +988,15 @@ def test_apply_writes_uv_projects_linked_by_path_sources(
         assert (tmp_path / name / "uv.lock").read_text("utf-8") == newer
 
 
-def test_apply_refuses_non_git_folder_before_writing(client, tmp_path):
+def test_apply_refuses_non_git_folder_before_writing(client, tmp_path, monkeypatch):
     root = _monorepo(tmp_path / "plain")
     original = (root / "backend" / "pyproject.toml").read_text(encoding="utf-8")
-    r = client.post("/api/deps/apply", json={"folder": str(root), "commit": True})
+    _fake_syncs(monkeypatch)
+    folder = {"folder": str(root)}
+    scan = _completed_scan(client, folder)
+    r = client.post(
+        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": True}
+    )
     assert r.status_code == 400 and "Not a git repository" in r.json()["detail"]
     assert (root / "backend" / "pyproject.toml").read_text(
         encoding="utf-8"
@@ -1002,9 +1010,14 @@ def test_apply_makes_one_combined_commit(client, tmp_path, monkeypatch):
     (repo / "unrelated.txt").write_text("user's staged work")
     _git(repo, "add", "unrelated.txt").check_returncode()
     updated_requirement = '"fastapi>=0.115.0"'
+    _fake_syncs(monkeypatch)
     _fake_locks(monkeypatch, uv_requirement=updated_requirement)
 
-    r = client.post("/api/deps/apply", json={"folder": str(repo), "commit": True})
+    folder = {"folder": str(repo)}
+    scan = _completed_scan(client, folder)
+    r = client.post(
+        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": True}
+    )
     assert r.status_code == 200
     body = r.json()
     backend = next(t for t in body["results"] if t["kind"] == "uv")
@@ -1037,51 +1050,6 @@ def test_apply_makes_one_combined_commit(client, tmp_path, monkeypatch):
     assert _git(repo, "status", "--porcelain").stdout.splitlines() == [
         "A  unrelated.txt"
     ]
-
-
-def _uv_workspace(root):
-    """A git repo whose members share the root uv.lock and have none of their own."""
-    for name in ("a", "b"):
-        member = root / "pkgs" / name
-        member.mkdir(parents=True)
-        (member / "pyproject.toml").write_text(SAMPLE_PYPROJECT, encoding="utf-8")
-    (root / "uv.lock").write_text(SAMPLE_LOCK, encoding="utf-8")
-    _init_git(root)
-    _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "init")
-    return root
-
-
-def _fake_workspace_relock(monkeypatch, lock):
-    """Relock the shared lock the way uv does: one marker line per member run."""
-
-    def relock(folder):
-        lock.write_text(
-            lock.read_text(encoding="utf-8") + f"\n# relocked by {folder}\n",
-            encoding="utf-8",
-        )
-        return True, "ok"
-
-    monkeypatch.setattr(depsync, "uv_lock_refresh", relock)
-
-
-@requires_git
-def test_apply_rolls_a_shared_workspace_lock_back_to_its_first_snapshot(
-    client, tmp_path, monkeypatch
-):
-    repo = _uv_workspace(tmp_path / "ws")
-    original_lock = (repo / "uv.lock").read_text(encoding="utf-8")
-    _fake_workspace_relock(monkeypatch, repo / "uv.lock")
-    _reject_commits(repo)
-
-    r = client.post("/api/deps/apply", json={"folder": str(repo), "commit": True})
-
-    assert r.status_code == 200
-    body = r.json()
-    assert body["written_total"] == 0
-    assert all("rolled back" in t["error"] for t in body["results"])
-    assert (repo / "uv.lock").read_text(encoding="utf-8") == original_lock
-    assert _git(repo, "status", "--porcelain").stdout == ""
 
 
 @requires_git
@@ -1129,10 +1097,13 @@ def test_apply_keeps_successful_repos_when_a_later_commit_fails(
     repos = [_init_repo(tmp_path / name) for name in ("a", "b", "c")]
     heads = [_git(repo, "rev-parse", "HEAD").stdout.strip() for repo in repos]
     _reject_commits(repos[1])
+    _fake_syncs(monkeypatch)
     _fake_locks(monkeypatch)
 
+    folder = {"folder": str(tmp_path)}
+    scan = _completed_scan(client, folder)
     response = client.post(
-        "/api/deps/apply", json={"folder": str(tmp_path), "commit": True}
+        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": True}
     )
 
     assert response.status_code == 200
@@ -1162,16 +1133,19 @@ def test_scan_and_apply_refuse_to_run_on_the_same_folder(client, tmp_path, monke
     originals = [path.read_bytes() for path in paths]
     _fake_syncs(monkeypatch)
     _fake_locks(monkeypatch)
-    with _exclusive_root(str(root.resolve())):
-        started = client.post("/api/deps/scan", json={"folder": str(root)})
+    folder = {"folder": str(root)}
+    scan = _completed_scan(client, folder)
+    manifests, _ = depsync.find_manifests(str(root))
+    with _exclusive_root(str(root.resolve()), manifests):
+        started = client.post("/api/deps/scan", json=folder)
         assert started.status_code == 200
         snap = wait_for_job(client, started.json()["job_id"])
         assert snap["state"] == "failed" and "already running" in snap["error"]
 
         busy = client.post(
-            "/api/deps/apply", json={"folder": str(root), "commit": False}
+            "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
         )
-        assert busy.status_code == 409
+        assert busy.status_code == 409 and busy.json()["detail"] == snap["error"]
     assert [path.read_bytes() for path in paths] == originals
 
 

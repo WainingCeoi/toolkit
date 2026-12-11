@@ -74,10 +74,8 @@ Temporary uv staging skips unreadable directories unrelated to resolution.
 If the directory before the first wildcard in an external member pattern
 is inaccessible (such as `../shared` in `../shared/*`), the scan reports
 its path and stops.
-Scanning refreshes npm and pnpm lockfiles. If you apply from the CLI or API
-without a completed scan of the folder, uv minimum versions can rise only to
-the versions already in `uv.lock`. Without a completed scan, Apply looks up
-current npm and pnpm versions and compatible interpreter patches when it runs.
+Scanning refreshes npm and pnpm lockfiles. To apply from the CLI or API, pass
+the reviewed scan's job ID as `scan_job_id` for the same folder.
 
 Scanning skips members of Yarn and Bun workspaces, including when the selected
 folder is a member.

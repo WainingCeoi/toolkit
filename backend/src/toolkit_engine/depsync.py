@@ -212,7 +212,7 @@ def _js_manifest(path: Path, base: Path, boundary: Path, data: dict) -> Manifest
     rel = str(path.relative_to(base))
     declared = data.get("packageManager")
     manager = declared.partition("@")[0] if isinstance(declared, str) else ""
-    npm_lock = (folder / "package-lock.json").is_file()
+    npm_lock = (folder / _NPM_LOCKFILE).is_file()
     if manager in {"yarn", "bun"} or _yarn_or_bun_member(folder, boundary):
         return None
     if manager == "npm":
@@ -316,22 +316,22 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
     return found[:_MAX_MANIFESTS], None
 
 
-def _lock_path(folder: str, name: str) -> Path:
+def _npm_lock_path(folder: str) -> Path:
     """The folder's lockfile; a workspace member has none, so the root's is used."""
     start = Path(folder).expanduser()
     root = git_root(folder)
     if root is None:
-        return start / name
+        return start / _NPM_LOCKFILE
     here, top = start.resolve(), Path(root).resolve()
-    while not (here / name).is_file():
+    while not (here / _NPM_LOCKFILE).is_file():
         if here == top or here.parent == here:
-            return start / name
+            return start / _NPM_LOCKFILE
         here = here.parent
-    return here / name
+    return here / _NPM_LOCKFILE
 
 
-def _candidate_lock_paths(folder: Path, name: str, manifest_name: str) -> set[Path]:
-    lock = folder / name
+def _candidate_npm_lock_paths(folder: Path) -> set[Path]:
+    lock = folder / _NPM_LOCKFILE
     locks = {lock}
     if lock.is_file():
         return locks
@@ -341,37 +341,32 @@ def _candidate_lock_paths(folder: Path, name: str, manifest_name: str) -> set[Pa
             for parent in folder.parents:
                 if not parent.is_relative_to(top):
                     break
-                lock = parent / name
+                lock = parent / _NPM_LOCKFILE
                 if lock.is_file():
                     locks.add(lock)
                     break
                 # This lock may be created by another target during the batch.
-                if (parent / manifest_name).is_file():
+                if (parent / "package.json").is_file():
                     locks.add(lock)
     return locks
 
 
-def manifest_lock_paths(manifest: Manifest, *, legacy_uv: bool = False) -> set[Path]:
+def manifest_lock_paths(manifest: Manifest) -> set[Path]:
     """Lockfiles a manifest operation may touch, including inherited locks."""
     folder = manifest.path.parent
     if manifest.kind == "uv":
-        workspace = manifest.workspace or folder
-        locks = {workspace / "uv.lock"}
-        if legacy_uv:
-            locks.update(_candidate_lock_paths(folder, "uv.lock", "pyproject.toml"))
-        return locks
+        return {(manifest.workspace or folder) / "uv.lock"}
     if manifest.kind == "pnpm" or manifest.node_link_owner is not None:
         return {_pnpm_lock_path(manifest)}
     if manifest.kind == "npm":
-        name = "package-lock.json"
-        locks = _candidate_lock_paths(folder, name, "package.json")
+        locks = _candidate_npm_lock_paths(folder)
         for parent in folder.parents:
             # npm can write the workspace's lock from a member's directory,
             # even in an untracked workspace or before the lock exists.
             with contextlib.suppress(OSError, ValueError):
                 package = json.loads((parent / "package.json").read_text())
                 if isinstance(package, dict) and package.get("workspaces"):
-                    locks.add(parent / name)
+                    locks.add(parent / _NPM_LOCKFILE)
         return locks
     return set()
 
@@ -486,11 +481,6 @@ def uv_lock_refresh(folder: str) -> tuple[bool, str]:
     return _lock_refresh(
         ["uv", "lock", "--project", folder, "--directory", folder], folder, "uv"
     )
-
-
-def resolved_versions(folder: str) -> tuple[dict[str, str], str | None]:
-    """Canonical-name → version, read from the folder's ``uv.lock``."""
-    return _resolved_uv_versions(_lock_path(folder, "uv.lock"))
 
 
 def _resolved_uv_versions(lock: Path) -> tuple[dict[str, str], str | None]:
@@ -634,6 +624,7 @@ def apply_uv_bumps(pyproject_path: Path, bumps: list[Bump]) -> None:
 
 _NPM_TABLES = ("dependencies", "devDependencies", "optionalDependencies")
 _NPM_ALT_LOCKS = ("yarn.lock", "bun.lock", "bun.lockb")
+_NPM_LOCKFILE = "package-lock.json"
 _PNPM_LOCKFILE = "pnpm-lock.yaml"
 # Bumpable ranges: optional ^, ~ or >= before x.y.z; anything fancier is left alone.
 _JS_VERSION = r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?"
@@ -1186,7 +1177,6 @@ def _runtime_bump(
 
 # --- Per-manifest orchestration (used by the router) ---
 
-_LOCKS = {"uv": "uv.lock", "npm": "package-lock.json"}
 _NPM_RETRY_ROUNDS = 3
 UV_PREVIEW_STALE = "The uv project changed since the preview. Scan again."
 PREVIEW_STALE = "The target changed since the preview. Scan again."
@@ -1439,16 +1429,17 @@ def write_reviewed_uv_workspace(
     return results
 
 
-def _write_runtime_bump(manifest: Manifest, bump: Bump, preview, originals) -> dict:
+def _write_runtime_bump(
+    manifest: Manifest, bump: Bump, preview: dict, originals: dict[str, str | None]
+) -> dict:
     path = manifest.path
     companion = _linked_node_bump(manifest, bump)
     if companion and manifest.node_link_owner != path:
         raise ValueError("The other matching Node pin has not updated package.json.")
     lock = _pnpm_lock_path(manifest) if companion else None
     linked = [bump_dict(companion)] if companion else []
-    if preview is not None and (
-        preview["bumps"][1:] != linked
-        or preview.get("node_lock") != (str(lock) if lock is not None else None)
+    if preview["bumps"][1:] != linked or preview.get("node_lock") != (
+        str(lock) if lock is not None else None
     ):
         raise ValueError(PREVIEW_STALE)
 
@@ -1479,52 +1470,38 @@ def _write_runtime_bump(manifest: Manifest, bump: Bump, preview, originals) -> d
     }
 
 
-def write_manifest(
-    manifest: Manifest,
-    *,
-    releases: RuntimeReleases | None = None,
-    preview: dict | None = None,
-) -> dict:
-    """Write one manifest and refresh its lockfile if needed, without committing."""
+def write_manifest(manifest: Manifest, *, preview: dict) -> dict:
+    """Apply a reviewed runtime or JavaScript update without committing."""
     result = _write_result(manifest)
-    if preview is not None and (preview["error"] or not preview["bumps"]):
+    if preview["error"] or not preview["bumps"]:
         result["error"] = preview["error"]
         return result
     originals: dict[str, str | None] = {}
     try:
         if manifest.is_runtime:
-            if preview is None:
-                bump, result["error"] = _runtime_bump(
-                    manifest, releases or RuntimeReleases()
-                )
-            else:
-                change = preview["bumps"][0]
-                path = manifest.path
-                if path.is_symlink() or not path.is_file():
-                    raise ValueError(PREVIEW_STALE)
-                original = path.read_text(encoding="utf-8", newline="")
-                span = _pin_span(original, manifest.kind)
-                if span is None or original[slice(*span)] != change["old"]:
-                    raise ValueError(PREVIEW_STALE)
-                start, end = span
-                bump = Bump(
-                    **change,
-                    raw=original,
-                    raw_new=original[:start] + change["new"] + original[end:],
-                )
-            if bump is not None:
-                path = manifest.path
-                if (
-                    path.is_symlink()
-                    or path.read_text(encoding="utf-8", newline="") != bump.raw
-                ):
-                    result["error"] = (
-                        "The runtime pin changed during lookup. Scan again."
-                    )
-                    return result
-                result.update(_write_runtime_bump(manifest, bump, preview, originals))
+            change = preview["bumps"][0]
+            path = manifest.path
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(PREVIEW_STALE)
+            original = path.read_text(encoding="utf-8", newline="")
+            span = _pin_span(original, manifest.kind)
+            if span is None or original[slice(*span)] != change["old"]:
+                raise ValueError(PREVIEW_STALE)
+            start, end = span
+            bump = Bump(
+                **change,
+                raw=original,
+                raw_new=original[:start] + change["new"] + original[end:],
+            )
+            if (
+                path.is_symlink()
+                or path.read_text(encoding="utf-8", newline="") != bump.raw
+            ):
+                result["error"] = "The runtime pin changed during lookup. Scan again."
+                return result
+            result.update(_write_runtime_bump(manifest, bump, preview, originals))
             return result
-        return _write_manifest(manifest, result, originals, preview)
+        return _write_js_manifest(manifest, result, originals, preview)
     except Exception as exc:  # noqa: BLE001 — one bad manifest fails on its own
         with contextlib.suppress(OSError):  # a rollback that cannot write is moot here
             restore(originals)
@@ -1532,61 +1509,35 @@ def write_manifest(
         return result
 
 
-def _write_manifest(
-    manifest: Manifest, result: dict, originals: dict, preview: dict | None
+def _write_js_manifest(
+    manifest: Manifest, result: dict, originals: dict[str, str | None], preview: dict
 ) -> dict:
     folder = str(manifest.path.parent)
-    original = None
-    if manifest.kind == "uv":
-        resolved, err = resolved_versions(folder)
-        if err:
-            result["error"] = err
-            return result
-        bumps = compute_uv_bumps(manifest.path, resolved)
-    elif preview is not None:
-        original = manifest.path.read_text(encoding="utf-8", newline="")
-        data = json.loads(original)
-        bumps = []
-        for change in preview["bumps"]:
-            entries = data.get(change["table"]) if isinstance(data, dict) else None
-            if (
-                not isinstance(entries, dict)
-                or entries.get(change["name"]) != change["old"]
-            ):
-                raise ValueError(PREVIEW_STALE)
-            bumps.append(Bump(**change, raw=change["old"], raw_new=change["new"]))
-    else:
-        latest, err = _js_latest(manifest)
-        if err:
-            result["error"] = err
-            return result
-        bumps = compute_npm_bumps(manifest.path, latest)
-    if not bumps:
-        return result
+    original = manifest.path.read_text(encoding="utf-8", newline="")
+    data = json.loads(original)
+    bumps = []
+    for change in preview["bumps"]:
+        entries = data.get(change["table"]) if isinstance(data, dict) else None
+        if (
+            not isinstance(entries, dict)
+            or entries.get(change["name"]) != change["old"]
+        ):
+            raise ValueError(PREVIEW_STALE)
+        bumps.append(Bump(**change, raw=change["old"], raw_new=change["new"]))
 
     lock = (
-        _pnpm_lock_path(manifest)
-        if manifest.kind == "pnpm"
-        else _lock_path(folder, _LOCKS[manifest.kind])
+        _pnpm_lock_path(manifest) if manifest.kind == "pnpm" else _npm_lock_path(folder)
     )
     originals.update(
         {
-            str(manifest.path): original
-            if original is not None
-            else manifest.path.read_text(encoding="utf-8", newline=""),
+            str(manifest.path): original,
             str(lock): lock.read_text(encoding="utf-8", newline="")
             if lock.is_file()
             else None,
         }
     )
 
-    if manifest.kind == "uv":
-        apply_uv_bumps(manifest.path, bumps)
-        ok, log = uv_lock_refresh(folder)
-        applied, skipped, err = (
-            (bumps, [], None) if ok else ([], [], f"uv lock failed:\n{_tail(log)}")
-        )
-    elif manifest.kind == "pnpm":
+    if manifest.kind == "pnpm":
         apply_npm_bumps(manifest.path, bumps)
         ok, log = pnpm_lock_refresh(manifest)
         applied, skipped, err = (
@@ -1596,7 +1547,7 @@ def _write_manifest(
         )
     else:
         applied, skipped, err = _npm_write_with_retry(
-            manifest.path, folder, bumps, originals[str(manifest.path)]
+            manifest.path, folder, bumps, original
         )
     result["skipped"] = skipped
     if err:

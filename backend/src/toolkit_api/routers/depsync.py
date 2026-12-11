@@ -47,12 +47,12 @@ def _root_key(folder: str) -> str:
 
 @contextmanager
 def _exclusive_root(
-    root: str, manifests: Iterable[depsync.Manifest] = (), *, legacy_uv: bool = False
+    root: str, manifests: Iterable[depsync.Manifest]
 ) -> Iterator[dict[depsync.Manifest, set[Path]]]:
     roots = {root}
     locks = {}
     for manifest in manifests:
-        paths = depsync.manifest_lock_paths(manifest, legacy_uv=legacy_uv)
+        paths = depsync.manifest_lock_paths(manifest)
         locks[manifest] = {path.resolve() for path in paths}
         roots.update(map(str, locks[manifest]))
         if manifest.workspace is not None:
@@ -91,9 +91,9 @@ class ScanIn(BaseModel):
 
 class ApplyIn(BaseModel):
     folder: str
+    scan_job_id: str
     commit: bool = True
     message: str | None = None  # blank falls back to depsync.COMMIT_SUBJECT
-    scan_job_id: str | None = None
 
 
 class BumpOut(BaseModel):
@@ -349,24 +349,19 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
 def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
     """Apply dependency and interpreter updates in a project tree.
 
-    Pass a completed scan_job_id for the same absolute folder, or omit it
-    to use that folder's latest available scan. By default, changes are
-    committed to Git. Set commit to false to skip commits, or set message
-    for a custom subject. Returns per-target results and commits directly.
+    Applies the completed scan named by scan_job_id for the same absolute
+    folder. By default, changes are committed to Git. Set commit to false to
+    skip commits, or set message for a custom subject. Returns per-target
+    results and commits directly.
     """
     manifests, err = depsync.find_manifests(req.folder)
     if err:
         raise HTTPException(status_code=400, detail=err)
     root = _root_key(req.folder)
     preview = _scan_for_apply(req.scan_job_id, root, jobs)
-    if preview is not None:
-        reviewed = {(target["rel"], target["kind"]) for target in preview["targets"]}
-        # uv also checks whether the set of workspace manifests has changed.
-        manifests = [
-            m for m in manifests if m.kind == "uv" or (m.rel, m.kind) in reviewed
-        ]
-    elif not manifests:
-        raise HTTPException(status_code=400, detail=_NO_MANIFESTS)
+    reviewed = {(target["rel"], target["kind"]) for target in preview["targets"]}
+    # uv also checks whether the set of workspace manifests has changed.
+    manifests = [m for m in manifests if m.kind == "uv" or (m.rel, m.kind) in reviewed]
 
     # Check git up front, so a non-repo never leaves manifests edited.
     if req.commit:
@@ -375,27 +370,23 @@ def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
                 raise HTTPException(status_code=400, detail=_NOT_A_REPO)
 
     try:
-        with _exclusive_root(root, manifests, legacy_uv=preview is None) as locks:
+        with _exclusive_root(root, manifests) as locks:
             return _apply_manifests(manifests, req, root, locks, preview=preview)
     except (_BusyError, _StalePreviewError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
-def _scan_for_apply(
-    scan_job_id: str | None, root: str, jobs: JobRegistry
-) -> dict | None:
-    def matches(result: dict) -> bool:
-        return "targets" in result and _root_key(result["root"]) == root
-
-    if scan_job_id is None:
-        # Older callers leave out the job ID after previewing this folder.
-        return jobs.latest_completed_result("dep-upgrade", matches)
-
+def _scan_for_apply(scan_job_id: str, root: str, jobs: JobRegistry) -> dict:
     job = jobs.get(scan_job_id)
     if job is not None and job.tool == "dep-upgrade":
         snapshot = job.snapshot()
         result = snapshot["result"]
-        if snapshot["state"] == "done" and result is not None and matches(result):
+        if (
+            snapshot["state"] == "done"
+            and result is not None
+            and "targets" in result
+            and _root_key(result["root"]) == root
+        ):
             return result
     raise HTTPException(
         status_code=409, detail="The preview is no longer available. Scan again."
@@ -403,10 +394,8 @@ def _scan_for_apply(
 
 
 def _reviewed_uv_workspaces(
-    manifests: list[depsync.Manifest], preview: dict | None
+    manifests: list[depsync.Manifest], preview: dict
 ) -> dict[Path, list[tuple[depsync.Manifest, dict]]]:
-    if preview is None:
-        return {}
     reviewed = {t["rel"]: t for t in preview["targets"] if t["kind"] == "uv"}
     uv_targets = [manifest for manifest in manifests if manifest.kind == "uv"]
     if reviewed.keys() != {manifest.rel for manifest in uv_targets}:
@@ -457,13 +446,11 @@ def _apply_manifests(
     canonical_root: str,
     locks: dict[depsync.Manifest, set[Path]],
     *,
-    preview: dict | None = None,
+    preview: dict,
 ) -> ApplyOut:
-    releases = RuntimeReleases()
     reviewed_uv = _reviewed_uv_workspaces(manifests, preview)
     reviewed = {
-        (target["rel"], target["kind"]): target
-        for target in (preview["targets"] if preview is not None else [])
+        (target["rel"], target["kind"]): target for target in preview["targets"]
     }
 
     def turn(target: depsync.Manifest, uv_order: dict[Path, int]) -> tuple[bool, int]:
@@ -486,7 +473,7 @@ def _apply_manifests(
         uv_order = {workspace: rank for rank, workspace in enumerate(remaining_uv)}
         results = []
         for manifest in sorted(batch, key=lambda target: turn(target, uv_order)):
-            if preview is not None and manifest.kind == "uv":
+            if manifest.kind == "uv":
                 workspace = manifest.workspace or manifest.path.parent
                 if targets := remaining_uv.pop(workspace, None):
                     # Earlier path-source writes must not make this preview stale.
@@ -505,16 +492,12 @@ def _apply_manifests(
                             workspace, targets, applied, upcoming
                         )
                     )
-            elif preview is not None:
+            else:
                 results.append(
                     depsync.write_manifest(
                         manifest, preview=reviewed[manifest.rel, manifest.kind]
                     )
                 )
-            elif manifest.is_runtime:
-                results.append(depsync.write_manifest(manifest, releases=releases))
-            else:
-                results.append(depsync.write_manifest(manifest))
         return results
 
     projects = _project_roots(Path(canonical_root), manifests)
@@ -527,7 +510,7 @@ def _apply_manifests(
     positions = {}
     first_uv_position: dict[Path, int] = {}
     for position, manifest in enumerate(ordered):
-        if preview is not None and manifest.kind == "uv":
+        if manifest.kind == "uv":
             workspace = manifest.workspace or manifest.path.parent
             position = first_uv_position.setdefault(workspace, position)
         positions[manifest.rel] = position
