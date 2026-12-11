@@ -72,7 +72,7 @@ def run(args, *, cwd=ROOT, env=None, capture=False, quiet=False, check=True):
 
 
 def preparation_options():
-    for command in ("uv", "pnpm"):
+    for command in ("uv", "pnpm", "node"):
         if not shutil.which(command):
             raise RuntimeError(
                 f"{command} is required. See docs/getting-started.md for setup."

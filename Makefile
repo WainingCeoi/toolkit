@@ -12,7 +12,7 @@ help:
 	  'Toolkit' \
 	  '  make help  Show commands and options (the default).' \
 	  '  make dev   Prepare dependencies and start the API and frontend with hot reload.' \
-	  '             uv provides Python and pnpm provides the pinned Node.js runtime.' \
+	  '             uv provides Python. pnpm uses Node.js from PATH.' \
 	  '             PORT=8000 and FRONTEND_PORT=5173 select the ports.' \
 	  '  make init  Destructive local reset of Git-ignored configuration, data and files.' \
 	  '             Previews changes, requires confirmation, and rebuilds without starting the app.' \

@@ -196,15 +196,6 @@ def prepare_backend(work, env, log):
 
 def check_frontend_lock(project):
     manifest = json.loads((project / "package.json").read_text())
-    node_version = (project / ".node-version").read_text().strip()
-    runtime_version = manifest["devEngines"]["runtime"]["version"]
-    if node_version != runtime_version:
-        raise ValueError(
-            f"frontend/.node-version ({node_version}) differs from "
-            f"frontend/package.json devEngines.runtime.version ({runtime_version}). "
-            "Update the package.json runtime to match .node-version and run pnpm install from frontend/."
-        )
-
     modules = project / "node_modules"
     locked = (project / "pnpm-lock.yaml").read_bytes()
     installed = (modules / ".pnpm" / "lock.yaml").read_bytes()
@@ -215,23 +206,23 @@ def check_frontend_lock(project):
     for name in sorted(dependencies):
         if not (modules / name / "package.json").is_file():
             raise ValueError(f"Frontend dependency {name} is missing. {PREPARE}")
-    return node_version
 
 
 def prepare_frontend(work, env, log, workers):
     project = ROOT / "frontend"
+    node = shutil.which("node")
+    if not node:
+        raise ValueError(
+            "Node.js is required on PATH for frontend checks. "
+            "See docs/getting-started.md for setup."
+        )
     pnpm = shutil.which("pnpm")
     modules = project / "node_modules"
     try:
-        node_version = check_frontend_lock(project)
+        check_frontend_lock(project)
     except (OSError, KeyError, json.JSONDecodeError) as exc:
         raise ValueError(f"Cannot read frontend dependency state. {PREPARE}") from exc
-    node = modules / ".bin" / "node"
-    if (
-        not pnpm
-        or not os.access(node, os.X_OK)
-        or not (modules / ".bin" / "vitest").is_file()
-    ):
+    if not pnpm or not (modules / ".bin" / "vitest").is_file():
         raise ValueError(f"Frontend tools or dependencies are missing. {PREPARE}")
 
     source = work / "frontend"
@@ -278,18 +269,6 @@ def prepare_frontend(work, env, log, workers):
         raise ValueError(PREPARE)
 
     (source / "node_modules").symlink_to(modules, target_is_directory=True)
-    status, output = run_step(
-        "Check project Node runtime",
-        [node, "--version"],
-        source,
-        env,
-        log,
-        capture=True,
-    )
-    if status or output != f"v{node_version}":
-        raise ValueError(
-            f"Frontend checks require the project's pinned Node {node_version}. {PREPARE}"
-        )
     status, output = run_step(
         "Check available Vitest workers",
         [node, "-e", VITEST_CAPACITY],

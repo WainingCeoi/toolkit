@@ -4,13 +4,12 @@ On a Mac with Apple silicon, install these prerequisites before the first run.
 
 - macOS Command Line Tools (`xcode-select --install`) for Git, Make, and `python3`.
 - [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs and manages Python for Toolkit.
+- Node.js on `PATH` (for example, `brew install node`). The supported range is `^22.22.2 || ^24.15.0 || >=26.0.0` in [frontend/package.json](../frontend/package.json).
 - [pnpm](https://pnpm.io/installation) 12.23+ within 12.x, available on `PATH` (for example, `brew install pnpm`).
 
 uv manages Toolkit's Python runtime using the pin in
 [backend/.python-version](../backend/.python-version).
-pnpm downloads the project's pinned Node.js version when it installs the frontend
-dependencies. The pin in [frontend/.node-version](../frontend/.node-version) is
-also used by CI.
+
 Run this command from the `toolkit` project folder in Terminal.
 
 ```bash
