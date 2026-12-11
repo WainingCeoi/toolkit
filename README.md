@@ -12,7 +12,6 @@ control apps installed on your Mac.
 - [Available tools and their requirements](docs/tools.md)
 - [Development, reset, and checks](docs/development.md)
 - [Settings and network hosting](docs/hosting.md)
-- [AI / MCP access](docs/mcp.md)
 
 ## License
 

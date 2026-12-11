@@ -109,7 +109,7 @@ def test_environment(work):
     for path in paths.values():
         path.mkdir()
     # Do not import the user's shell settings, proxies, Git hooks, pytest options,
-    # converter opt-in, or toolkit settings into the test processes.
+    # or toolkit settings into the test processes.
     env = {
         name: os.environ[name]
         for name in ("PATH", "LANG", "LC_ALL", "LC_CTYPE")
@@ -181,8 +181,6 @@ def prepare_backend(work, env, log):
         python,
         "-m",
         "pytest",
-        "-p",
-        "anyio.pytest_plugin",
         "-p",
         "pytest_progress",
         "-q",

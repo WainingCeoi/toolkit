@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -44,14 +43,6 @@ def pytest_configure(config):
     base_temp = config.getoption("basetemp")
     git_ceiling = Path(base_temp).resolve() if base_temp else root
     environment.setenv("GIT_CEILING_DIRECTORIES", str(git_ceiling))
-
-
-@pytest.fixture
-def refusing_loopback_url():
-    # Reserve a port without listening, so clients get a deterministic refusal.
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
 
 
 @pytest.fixture

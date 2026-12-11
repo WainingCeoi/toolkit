@@ -20,7 +20,7 @@ from toolkit_engine.uv_workspace import (
 )
 
 from ..deps import JobsDep
-from ..jobs import Job, JobRegistry
+from ..jobs import JobRegistry
 from ..schemas import JobStartedOut
 
 router = APIRouter(prefix="/deps", tags=["deps"])
@@ -333,44 +333,11 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
 
 @router.post("/apply", response_model=ApplyOut)
 def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
-    manifests, preview = _apply_targets(req, jobs)
-    root = _root_key(req.folder)
-    try:
-        with _exclusive_root(root, manifests, legacy_uv=preview is None) as locks:
-            return _apply_manifests(manifests, req, root, locks, preview=preview)
-    except (_BusyError, _StalePreviewError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
-
-
-@router.post("/apply/start", response_model=JobStartedOut)
-def start_apply(req: ApplyIn, jobs: JobsDep) -> JobStartedOut:
-    """Apply in the existing job pool; cancellation does not undo completed work."""
-    manifests, preview = _apply_targets(req, jobs)
-    root = _root_key(req.folder)
-
-    def worker(job: Job) -> dict:
-        with _exclusive_root(root, manifests, legacy_uv=preview is None) as locks:
-            result = _apply_manifests(
-                manifests, req, root, locks, preview=preview, job=job
-            )
-        if job.cancelled:
-            job.set_message(
-                "Cancelled between operations. Completed writes and commits remain."
-            )
-        return result.model_dump()
-
-    job = jobs.submit("dep-upgrade", [], worker)
-    return JobStartedOut(job_id=job.id)
-
-
-def _apply_targets(
-    req: ApplyIn, jobs: JobRegistry
-) -> tuple[list[depsync.Manifest], dict | None]:
-    """Shared preflight for synchronous and job-based apply."""
     manifests, err = depsync.find_manifests(req.folder)
     if err:
         raise HTTPException(status_code=400, detail=err)
-    preview = _scan_for_apply(req, jobs)
+    root = _root_key(req.folder)
+    preview = _scan_for_apply(req.scan_job_id, root, jobs)
     if preview is not None:
         reviewed = {(target["rel"], target["kind"]) for target in preview["targets"]}
         # uv also checks whether the set of workspace manifests has changed.
@@ -386,37 +353,32 @@ def _apply_targets(
             if depsync.git_root(str(manifest.path.parent)) is None:
                 raise HTTPException(status_code=400, detail=_NOT_A_REPO)
 
-    return manifests, preview
+    try:
+        with _exclusive_root(root, manifests, legacy_uv=preview is None) as locks:
+            return _apply_manifests(manifests, req, root, locks, preview=preview)
+    except (_BusyError, _StalePreviewError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
-def _scan_for_apply(req: ApplyIn, jobs: JobRegistry) -> dict | None:
-    def matching_result(snapshot: dict) -> dict | None:
+def _scan_for_apply(
+    scan_job_id: str | None, root: str, jobs: JobRegistry
+) -> dict | None:
+    def matches(result: dict) -> bool:
+        return "targets" in result and _root_key(result["root"]) == root
+
+    if scan_job_id is None:
+        # Older callers leave out the job ID after previewing this folder.
+        return jobs.latest_completed_result("dep-upgrade", matches)
+
+    job = jobs.get(scan_job_id)
+    if job is not None and job.tool == "dep-upgrade":
+        snapshot = job.snapshot()
         result = snapshot["result"]
-        if (
-            snapshot["tool"] == "dep-upgrade"
-            and snapshot["state"] == "done"
-            and result is not None
-            and "targets" in result
-            and _root_key(result["root"]) == _root_key(req.folder)
-        ):
+        if snapshot["state"] == "done" and result is not None and matches(result):
             return result
-        return None
-
-    if req.scan_job_id is not None:
-        job = jobs.get(req.scan_job_id)
-        result = matching_result(job.snapshot()) if job is not None else None
-        if result is None:
-            raise HTTPException(
-                status_code=409,
-                detail="The preview is no longer available. Scan again.",
-            )
-        return result
-
-    # Older callers leave out the job ID after previewing this folder.
-    for snapshot in jobs.snapshots(tool="dep-upgrade", state="done"):
-        if (result := matching_result(snapshot)) is not None:
-            return result
-    return None
+    raise HTTPException(
+        status_code=409, detail="The preview is no longer available. Scan again."
+    )
 
 
 def _reviewed_uv_workspaces(
@@ -475,10 +437,7 @@ def _apply_manifests(
     locks: dict[depsync.Manifest, set[Path]],
     *,
     preview: dict | None = None,
-    job: Job | None = None,
 ) -> ApplyOut:
-    # A manifest write/relock and each commit are indivisible cancellation units.
-    # Never interrupt one halfway through or claim that cancellation rolls it back.
     releases = RuntimeReleases()
     reviewed_uv = _reviewed_uv_workspaces(manifests, preview)
     reviewed = {
@@ -506,10 +465,6 @@ def _apply_manifests(
         uv_order = {workspace: rank for rank, workspace in enumerate(remaining_uv)}
         results = []
         for manifest in sorted(batch, key=lambda target: turn(target, uv_order)):
-            if job is not None:
-                if job.cancelled:
-                    break
-                job.set_message(f"Applying {manifest.rel} …")
             if preview is not None and manifest.kind == "uv":
                 workspace = manifest.workspace or manifest.path.parent
                 if targets := remaining_uv.pop(workspace, None):
@@ -558,7 +513,7 @@ def _apply_manifests(
     results = sorted(write_order, key=lambda result: positions[result["rel"]])
     commits: list[dict] = []
 
-    if req.commit and not (job is not None and job.cancelled):
+    if req.commit:
         subject = (req.message or "").strip() or depsync.COMMIT_SUBJECT
         groups: dict[str, dict[Path, None]] = {}
         for result in results:
@@ -571,10 +526,6 @@ def _apply_manifests(
         commit_error = None
         committed_paths: set[Path] = set()
         for root, paths in groups.items():
-            if job is not None:
-                if job.cancelled:
-                    break
-                job.set_message(f"Committing changes in {root} …")
             sha, rels, git_err = depsync.commit_paths(root, subject, list(paths))
             if git_err:
                 commit_error = git_err

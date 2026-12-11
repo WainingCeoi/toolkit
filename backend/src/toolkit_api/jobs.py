@@ -216,23 +216,23 @@ class JobRegistry:
         with self._lock:
             return self._jobs.get(job_id)
 
-    def snapshots(
-        self, *, tool: str | None = None, state: str | None = None, limit: int = 50
-    ) -> list[dict]:
-        """List retained jobs newest first, without creating another job registry."""
+    def latest_completed_result(
+        self, tool: str, matches: Callable[[dict], bool]
+    ) -> dict | None:
         with self._lock:
-            jobs = list(reversed(self._jobs.values()))
-        snapshots = []
+            jobs = [job for job in reversed(self._jobs.values()) if job.tool == tool]
+        remaining = 50  # Older apply requests search the last 50 completed scans.
         for job in jobs:
             snapshot = job.snapshot()
-            if tool is not None and snapshot["tool"] != tool:
+            if snapshot["state"] != "done":
                 continue
-            if state is not None and snapshot["state"] != state:
-                continue
-            snapshots.append(snapshot)
-            if len(snapshots) >= limit:
+            result = snapshot["result"]
+            if result is not None and matches(result):
+                return result
+            remaining -= 1
+            if not remaining:
                 break
-        return snapshots
+        return None
 
     def cancel(self, job_id: str) -> bool:
         """Best-effort: sets the cancel flag the worker checks between items."""

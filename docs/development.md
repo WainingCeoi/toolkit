@@ -53,17 +53,6 @@ Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` for one suite and its checks.
 positive integer sets the worker limit, and `TEST_WORKERS=0` runs serially.
 Pytest always runs serially.
 
-To also exercise installed converters with temporary inputs, run the following
-command from `backend/`.
-
-```bash
-TOOLKIT_TEST_EXTERNAL=1 uv run --no-sync pytest -q tests/test_mcp_e2e.py
-```
-
-Each integration test skips if its converter is unavailable. The web capture
-test requires Google Chrome and a matching `chromedriver` on `PATH`. It uses a
-temporary Chrome profile and a local fixture.
-
 [GitHub Actions](../.github/workflows/ci.yml) runs `make test` on pull requests,
 pushes to `main`, and manual runs from the repository's Actions tab.
 

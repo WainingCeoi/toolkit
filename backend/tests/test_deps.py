@@ -1172,13 +1172,6 @@ def test_scan_and_apply_refuse_to_run_on_the_same_folder(client, tmp_path, monke
             "/api/deps/apply", json={"folder": str(root), "commit": False}
         )
         assert busy.status_code == 409
-
-        started = client.post(
-            "/api/deps/apply/start", json={"folder": str(root), "commit": False}
-        )
-        assert started.status_code == 200
-        snap = wait_for_job(client, started.json()["job_id"])
-        assert snap["state"] == "failed" and "already running" in snap["error"], snap
     assert [path.read_bytes() for path in paths] == originals
 
 

@@ -4,8 +4,6 @@ version = "0.1.0"
 description = "FastAPI backend for Toolkit — media & file utilities engine + web API."
 requires-python = ">=3.14"
 dependencies = [
-    "mcp>=2.3.0,<3",
-    "httpx2>=2.13.1,<3",
     "fastapi>=0.165.0",
     "uvicorn>=0.55.0",
     "python-multipart>=0.0.34",
@@ -28,9 +26,6 @@ dependencies = [
     "webdriver-manager>=4.1.2",
 ]
 
-[project.scripts]
-toolkit-mcp = "toolkit_mcp.__main__:main"
-
 # docmd: MinerU's local parsing stack; `make dev` and `make init` honor EXTRAS.
 [project.optional-dependencies]
 docmd = ["mineru>=4.3.0"]
@@ -46,7 +41,7 @@ build-backend = "hatchling.build"
 # `sources = ["src"]` strips the prefix so all packages land at the wheel root.
 [tool.hatch.build.targets.wheel]
 sources = ["src"]
-only-include = ["src/subgen", "src/toolkit_engine", "src/toolkit_api", "src/toolkit_mcp"]
+only-include = ["src/subgen", "src/toolkit_engine", "src/toolkit_api"]
 
 [tool.uv]
 package = true

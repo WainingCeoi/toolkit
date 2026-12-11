@@ -75,7 +75,7 @@ If the directory before the first wildcard in an external member pattern
 is inaccessible (such as `../shared` in `../shared/*`), the scan reports
 its path and stops.
 Scanning refreshes npm and pnpm lockfiles. Without a completed scan of the
-folder (possible only through the API or MCP), Apply does not upgrade uv
+folder (possible only through the API), Apply does not upgrade uv
 dependencies; it only raises their minimum versions to the versions already
 in `uv.lock`. Without a completed scan, Apply looks up current npm and pnpm
 versions and compatible interpreter patches when it runs.
