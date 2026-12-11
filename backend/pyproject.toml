@@ -4,13 +4,13 @@ version = "0.1.0"
 description = "FastAPI backend for Toolkit — media & file utilities engine + web API."
 requires-python = ">=3.14"
 dependencies = [
-    "fastapi>=0.165.0",
-    "uvicorn>=0.55.0",
+    "fastapi>=0.167.0",
+    "uvicorn>=0.56.0",
     "python-multipart>=0.0.34",
     "sse-starlette>=3.7.1",
     "python-dotenv>=1.2.4",
     "beautifulsoup4>=4.15.0",
-    "cryptography>=50.0.2",
+    "cryptography>=51.0.1",
     "ffmpeg-progress-yield>=1.1.4",
     "ffmpeg-python>=0.2.0",
     "lxml>=6.2.1",
@@ -22,7 +22,7 @@ dependencies = [
     "requests>=2.34.2",
     "scandir-rs>=2.10.1",
     "segno>=1.6.6",
-    "selenium>=4.54.0",
+    "selenium>=4.55.0",
     "webdriver-manager>=4.1.2",
 ]
 
@@ -31,11 +31,11 @@ toolkit = "toolkit_cli.main:main"
 
 # docmd: MinerU's local parsing stack; `make dev` and `make init` honor EXTRAS.
 [project.optional-dependencies]
-docmd = ["mineru>=4.3.0"]
+docmd = ["mineru>=4.4.3"]
 
 # ruff is declared, not taken from PATH, so two machines lint identically.
 [dependency-groups]
-dev = ["pytest>=9.2.0", "httpx2>=2.17.0", "ruff>=0.17.6"]
+dev = ["pytest>=9.2.0", "httpx2>=2.18.1", "ruff>=0.17.7"]
 
 [build-system]
 requires = ["hatchling>=1.32.4"]
