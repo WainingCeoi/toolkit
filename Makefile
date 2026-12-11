@@ -2,8 +2,7 @@
 
 PORT ?= 8000
 FRONTEND_PORT ?= 5173
-# Intel Macs lack the ONNX wheel required by MinerU.
-EXTRAS ?= $(shell if [ "$$(uname -sm)" != 'Darwin x86_64' ]; then echo docmd; fi)
+EXTRAS ?= docmd
 TEST_SUITE ?= all
 TEST_WORKERS ?= auto
 

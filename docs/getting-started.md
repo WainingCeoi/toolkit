@@ -1,6 +1,6 @@
 # Getting started
 
-Install the prerequisites before the first run.
+On a Mac with Apple silicon, install these prerequisites before the first run.
 
 - macOS Command Line Tools (`xcode-select --install`) for Git, Make, and `python3`.
 - [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs and manages Python for Toolkit.

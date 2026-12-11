@@ -24,6 +24,3 @@ and `artifact_download` or `artifact_markdown` for results. Requests are not
 automatically retried; after a timeout, check backend state before repeating an
 operation. MCP-created jobs share backend state but do not automatically appear
 in the current web task bar.
-
-The MCP dependency stack has been tested on Apple silicon. Intel Mac installation
-is unverified and may require native build tools for its cryptography dependency.

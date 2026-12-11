@@ -12,8 +12,7 @@ dependencies = [
     "sse-starlette>=3.7.1",
     "python-dotenv>=1.2.4",
     "beautifulsoup4>=4.15.0",
-    # Engine uses aescbc.py on Intel; MCP also requires crypto transitively via JWT.
-    "cryptography>=50.0.2; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "cryptography>=50.0.2",
     "ffmpeg-progress-yield>=1.1.4",
     "ffmpeg-python>=0.2.0",
     "lxml>=6.2.1",

@@ -17,8 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import requests
-
-from toolkit_engine.aescbc import encrypt_cbc
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 CONFIG_PATH = (
     Path.home() / "Library" / "Application Support" / "BitComet" / "BitComet.xml"
@@ -159,6 +158,11 @@ def _pkcs7(data: bytes) -> bytes:
     # Pad from the UTF-8 byte length; BitComet's JS wrongly uses the UTF-16 length.
     pad = 16 - len(data) % 16
     return data + bytes([pad]) * pad
+
+
+def encrypt_cbc(key: bytes, iv: bytes, plaintext: bytes) -> bytes:
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+    return encryptor.update(plaintext) + encryptor.finalize()
 
 
 def encrypt(plaintext: str, client_id: str) -> str:

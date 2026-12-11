@@ -2798,7 +2798,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },
-    { name = "cryptography", marker = "platform_machine != 'x86_64' or sys_platform != 'darwin'" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "ffmpeg-progress-yield" },
     { name = "ffmpeg-python" },
@@ -2836,7 +2836,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.15.0" },
-    { name = "cryptography", marker = "platform_machine != 'x86_64' or sys_platform != 'darwin'", specifier = ">=50.0.2" },
+    { name = "cryptography", specifier = ">=50.0.2" },
     { name = "fastapi", specifier = ">=0.165.0" },
     { name = "ffmpeg-progress-yield", specifier = ">=1.1.4" },
     { name = "ffmpeg-python", specifier = ">=0.2.0" },

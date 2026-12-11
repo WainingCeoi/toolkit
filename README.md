@@ -3,8 +3,8 @@
 Toolkit brings twelve media, file, and document utilities into one app.
 It runs on your Mac and opens in your browser.
 
-**Requires macOS.** Some tools use macOS folder pickers or control apps installed
-on your Mac.
+**Requires a Mac with Apple silicon.** Some tools use macOS folder pickers or
+control apps installed on your Mac.
 
 ## Guides
 

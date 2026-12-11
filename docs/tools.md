@@ -30,13 +30,12 @@ Install these only if you use the corresponding tool:
 | Web Images to PDF | [Google Chrome](https://www.google.com/chrome/) |
 | Doc to PDF | [LibreOffice](https://www.libreoffice.org/) — with Homebrew: `brew install --cask libreoffice` |
 
-Doc to Markdown uses [MinerU](https://github.com/opendatalab/MinerU). Setup includes
-it on Apple silicon Macs; its models download during the first conversion,
-which can take longer. Intel Macs skip it because its dependencies are unsupported.
+Setup includes [MinerU](https://github.com/opendatalab/MinerU) for Doc to Markdown.
+The first conversion can take longer while MinerU downloads its models.
 The converter uses MinerU 4's local parsing tiers: Standard by default for PDFs
 and images, or native Flash parsing for Office files. Basic uses smaller OCR,
 table, and formula models; Advanced spends more time on difficult layouts.
-To omit this converter on any Mac, use the [`EXTRAS=` option](development.md#commands).
+To omit this converter, use the [`EXTRAS=` option](development.md#commands).
 
 ## Magnet Scraper
 
