@@ -1,18 +1,18 @@
 # Toolkit
 
 Toolkit brings twelve media, file, and document utilities into one app.
-It runs on your Mac and opens in your browser.
+It runs on your Mac and works from a browser or the command line.
 
-**Requires macOS.** Some tools use macOS folder pickers or control apps installed
-on your Mac.
+**Requires a Mac with Apple silicon.** Some tools use macOS folder pickers or
+control apps installed on your Mac.
 
 ## Guides
 
 - [Getting started](docs/getting-started.md)
+- [Command-line client](docs/cli.md)
 - [Available tools and their requirements](docs/tools.md)
 - [Development, reset, and checks](docs/development.md)
 - [Settings and network hosting](docs/hosting.md)
-- [AI / MCP access](docs/mcp.md)
 
 ## License
 

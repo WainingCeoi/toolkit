@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Form, HTTPException, UploadFile
-from pydantic import BaseModel
 
 from toolkit_engine import docmd
 from toolkit_engine.fsutil import dedupe_filenames
@@ -17,20 +15,6 @@ from ..schemas import JobStartedOut
 from ..uploads import read_uploads
 
 router = APIRouter(prefix="/doc-to-markdown", tags=["doc-to-markdown"])
-
-
-class MarkdownHealthOut(BaseModel):
-    mineru: bool
-    backend_ready: bool
-
-
-@router.get("/health", response_model=MarkdownHealthOut)
-def health() -> MarkdownHealthOut:
-    # MinerU 4's base package includes ONNX CPU inference; Torch is optional.
-    return MarkdownHealthOut(
-        mineru=docmd.find_mineru() is not None,
-        backend_ready=importlib.util.find_spec("onnxruntime") is not None,
-    )
 
 
 @router.post("", response_model=JobStartedOut)
@@ -43,6 +27,14 @@ def convert(
     ocr_mode: Annotated[Literal["auto", "txt", "ocr"], Form()] = "auto",
     image_analysis: Annotated[bool, Form()] = True,
 ) -> JobStartedOut:
+    """Convert uploaded documents and images to Markdown with MinerU.
+
+    Upload one or more PDF, PNG, JPEG, DOCX, PPTX, or XLSX files.
+    Office files always use Flash. PDF and image files use the selected tier
+    and may download models on first use.
+    Poll the returned job_id for per-file failures and result.artifact_id,
+    which downloads a ZIP of successful Markdown documents and their assets.
+    """
     if not files:
         raise HTTPException(
             status_code=400,
@@ -62,7 +54,10 @@ def convert(
     if mineru_cmd is None:
         raise HTTPException(
             status_code=400,
-            detail="Missing required tool: MinerU (`uv sync --extra docmd`).",
+            detail=(
+                "MinerU is missing. Run `make dev` from the project root "
+                "to reinstall the locked dependencies."
+            ),
         )
 
     # Uploads are request-scoped: read them all before returning.

@@ -150,12 +150,6 @@ export interface Health {
   ok: boolean
   ffmpeg: boolean
   soffice: boolean
-  mineru: boolean
-}
-
-export interface MarkdownHealth {
-  mineru: boolean
-  backend_ready: boolean
 }
 
 export interface PickFolderResult {
@@ -323,7 +317,6 @@ export interface ApplyTargetResult {
   kind: string
   written: number
   bumps: Bump[]
-  skipped: { name: string; reason: string }[]
   error: string | null
 }
 

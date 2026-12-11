@@ -87,8 +87,8 @@ export const TOOL_DETAILS: Record<string, ToolDetail> = {
     title: 'Dependency Upgrader',
     group: 'Files',
     icon: 'package',
-    tag: 'Python · Node.js',
-    description: 'Review package updates and interpreter patches, apply them, and commit changes.',
+    tag: 'uv · pnpm',
+    description: 'Review package updates and Python patches, apply them, and commit changes.',
   },
   subscription: {
     title: 'Optimized-IP Subscription',

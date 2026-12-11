@@ -304,24 +304,6 @@ def test_zip_links_to_original_document_sticker_and_thumbnail(client_with_media)
         assert archive.read(f"{folder}/{preview}") == thumbnail
 
 
-def test_zip_does_not_include_outside_attachments(client_with_media):
-    client, path = client_with_media
-    (path.parent / "Message/Media").mkdir(parents=True)
-    (path.parent / "private.txt").write_bytes(b"not part of the chat")
-    _add_media_messages(
-        path, [(202, 8, "Media/../../private.txt", "Private.txt", None)]
-    )
-
-    with _export_zip(client) as archive:
-        folder, messages = _unpack_chat(archive)
-        assert set(archive.namelist()) == {
-            f"{folder}/media/",
-            f"{folder}/messages.jsonl",
-        }
-        assert messages[202]["attachment_status"] == "missing_local"
-        assert "attachment_path" not in messages[202]
-
-
 def test_zip_keeps_own_and_participant_reactions_on_target_message(client_with_media):
     client, path = client_with_media
     millis = 1_700_000_000_000

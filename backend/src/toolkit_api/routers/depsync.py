@@ -1,4 +1,4 @@
-"""Dependency Upgrader: scan and update dependencies and project runtimes."""
+"""Dependency Upgrader: scan and update dependencies and Python pins."""
 
 from __future__ import annotations
 
@@ -13,14 +13,10 @@ from pydantic import BaseModel
 
 from toolkit_engine import depsync
 from toolkit_engine.runtime_releases import RuntimeReleases
-from toolkit_engine.uv_workspace import (
-    is_uv_workspace,
-    uv_local_projects,
-    uv_workspace_fingerprint,
-)
+from toolkit_engine.uv_workspace import is_uv_workspace, uv_workspace_fingerprint
 
 from ..deps import JobsDep
-from ..jobs import Job, JobRegistry
+from ..jobs import JobRegistry
 from ..schemas import JobStartedOut
 
 router = APIRouter(prefix="/deps", tags=["deps"])
@@ -47,12 +43,12 @@ def _root_key(folder: str) -> str:
 
 @contextmanager
 def _exclusive_root(
-    root: str, manifests: Iterable[depsync.Manifest] = (), *, legacy_uv: bool = False
+    root: str, manifests: Iterable[depsync.Manifest]
 ) -> Iterator[dict[depsync.Manifest, set[Path]]]:
     roots = {root}
     locks = {}
     for manifest in manifests:
-        paths = depsync.manifest_lock_paths(manifest, legacy_uv=legacy_uv)
+        paths = depsync.manifest_lock_paths(manifest)
         locks[manifest] = {path.resolve() for path in paths}
         roots.update(map(str, locks[manifest]))
         if manifest.workspace is not None:
@@ -75,10 +71,7 @@ def _exclusive_root(
             _busy_roots.difference_update(roots)
 
 
-_NO_MANIFESTS = (
-    "❌ No pyproject.toml or package.json targets or exact runtime pins found. "
-    "Runtime pins are read from .python-version, .node-version, or .nvmrc."
-)
+_NO_MANIFESTS = "❌ No uv projects, pnpm projects, or exact .python-version pins found."
 _NOT_A_REPO = (
     "❌ Not a git repository — uncheck “commit after applying” to write without "
     "committing, or run `git init` there first."
@@ -91,9 +84,9 @@ class ScanIn(BaseModel):
 
 class ApplyIn(BaseModel):
     folder: str
+    scan_job_id: str
     commit: bool = True
     message: str | None = None  # blank falls back to depsync.COMMIT_SUBJECT
-    scan_job_id: str | None = None
 
 
 class BumpOut(BaseModel):
@@ -104,17 +97,11 @@ class BumpOut(BaseModel):
     major: bool
 
 
-class SkippedOut(BaseModel):
-    name: str
-    reason: str
-
-
 class TargetResultOut(BaseModel):
     rel: str
     kind: str
     written: int
     bumps: list[BumpOut]
-    skipped: list[SkippedOut]
     error: str | None = None
 
 
@@ -220,7 +207,7 @@ def _project_batches(
     *,
     applying: bool = False,
 ) -> list[list[depsync.Manifest]]:
-    """Join projects that must use a shared lock or apply a uv path source in order."""
+    """Join projects that share locks or inherited uv configuration."""
     parents = {project: project for project in projects.values()}
 
     def leader(project: Path) -> Path:
@@ -229,7 +216,6 @@ def _project_batches(
         return project
 
     owners: dict[Path, Path] = {}
-    uv_sources: dict[Path, set[Path]] = {}
     uv_config_folders = {m.path.parent for m in manifests if m.kind in {"uv", "python"}}
     for manifest in manifests:
         folder = manifest.path.parent
@@ -239,17 +225,10 @@ def _project_batches(
             resources.add(manifest.workspace)
         if applying and manifest.kind == "uv":
             workspace = manifest.workspace or folder
-            if workspace not in uv_sources:
-                sources = uv_local_projects(workspace) | {workspace}
-                # uv staging reads ancestor manifests and interpreter pins too.
-                inherited = {
-                    parent
-                    for source in sources
-                    for parent in source.parents
-                    if parent in uv_config_folders
-                }
-                uv_sources[workspace] = sources | inherited
-            resources.update(uv_sources[workspace])
+            # uv staging reads ancestor manifests and interpreter pins too.
+            resources.update(
+                parent for parent in workspace.parents if parent in uv_config_folders
+            )
         for resource in resources:
             owner = owners.setdefault(resource.resolve(), project)
             parents[leader(project)] = leader(owner)
@@ -273,6 +252,12 @@ def _run_projects(
 
 @router.post("/scan", response_model=JobStartedOut)
 def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
+    """Scan a project tree for uv and pnpm updates and exact Python pin patches.
+
+    Supply an absolute folder. The scan previews uv updates and refreshes
+    pnpm lockfiles. Review the job result, then pass its job_id as
+    scan_job_id to POST /deps/apply.
+    """
     manifests, err = depsync.find_manifests(req.folder)
     if err:
         raise HTTPException(status_code=400, detail=err)
@@ -331,54 +316,31 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
     return JobStartedOut(job_id=job.id)
 
 
-@router.post("/apply", response_model=ApplyOut)
+@router.post(
+    "/apply",
+    response_model=ApplyOut,
+    openapi_extra={
+        "x-toolkit-confirm": (
+            "Write manifests, lockfiles, and Python pins, with optional Git commits."
+        )
+    },
+)
 def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
-    manifests, preview = _apply_targets(req, jobs)
-    root = _root_key(req.folder)
-    try:
-        with _exclusive_root(root, manifests, legacy_uv=preview is None) as locks:
-            return _apply_manifests(manifests, req, root, locks, preview=preview)
-    except (_BusyError, _StalePreviewError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+    """Apply reviewed uv, pnpm, and Python pin updates in a project tree.
 
-
-@router.post("/apply/start", response_model=JobStartedOut)
-def start_apply(req: ApplyIn, jobs: JobsDep) -> JobStartedOut:
-    """Apply in the existing job pool; cancellation does not undo completed work."""
-    manifests, preview = _apply_targets(req, jobs)
-    root = _root_key(req.folder)
-
-    def worker(job: Job) -> dict:
-        with _exclusive_root(root, manifests, legacy_uv=preview is None) as locks:
-            result = _apply_manifests(
-                manifests, req, root, locks, preview=preview, job=job
-            )
-        if job.cancelled:
-            job.set_message(
-                "Cancelled between operations. Completed writes and commits remain."
-            )
-        return result.model_dump()
-
-    job = jobs.submit("dep-upgrade", [], worker)
-    return JobStartedOut(job_id=job.id)
-
-
-def _apply_targets(
-    req: ApplyIn, jobs: JobRegistry
-) -> tuple[list[depsync.Manifest], dict | None]:
-    """Shared preflight for synchronous and job-based apply."""
+    Applies the completed scan named by scan_job_id for the same absolute
+    folder. By default, changes are committed to Git. Set commit to false to
+    skip commits, or set message for a custom subject. Returns per-target
+    results and commits directly.
+    """
     manifests, err = depsync.find_manifests(req.folder)
     if err:
         raise HTTPException(status_code=400, detail=err)
-    preview = _scan_for_apply(req, jobs)
-    if preview is not None:
-        reviewed = {(target["rel"], target["kind"]) for target in preview["targets"]}
-        # uv also checks whether the set of workspace manifests has changed.
-        manifests = [
-            m for m in manifests if m.kind == "uv" or (m.rel, m.kind) in reviewed
-        ]
-    elif not manifests:
-        raise HTTPException(status_code=400, detail=_NO_MANIFESTS)
+    root = _root_key(req.folder)
+    preview = _scan_for_apply(req.scan_job_id, root, jobs)
+    reviewed = {(target["rel"], target["kind"]) for target in preview["targets"]}
+    # uv also checks whether the set of workspace manifests has changed.
+    manifests = [m for m in manifests if m.kind == "uv" or (m.rel, m.kind) in reviewed]
 
     # Check git up front, so a non-repo never leaves manifests edited.
     if req.commit:
@@ -386,44 +348,33 @@ def _apply_targets(
             if depsync.git_root(str(manifest.path.parent)) is None:
                 raise HTTPException(status_code=400, detail=_NOT_A_REPO)
 
-    return manifests, preview
+    try:
+        with _exclusive_root(root, manifests) as locks:
+            return _apply_manifests(manifests, req, root, locks, preview=preview)
+    except (_BusyError, _StalePreviewError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
-def _scan_for_apply(req: ApplyIn, jobs: JobRegistry) -> dict | None:
-    def matching_result(snapshot: dict) -> dict | None:
+def _scan_for_apply(scan_job_id: str, root: str, jobs: JobRegistry) -> dict:
+    job = jobs.get(scan_job_id)
+    if job is not None and job.tool == "dep-upgrade":
+        snapshot = job.snapshot()
         result = snapshot["result"]
         if (
-            snapshot["tool"] == "dep-upgrade"
-            and snapshot["state"] == "done"
+            snapshot["state"] == "done"
             and result is not None
             and "targets" in result
-            and _root_key(result["root"]) == _root_key(req.folder)
+            and _root_key(result["root"]) == root
         ):
             return result
-        return None
-
-    if req.scan_job_id is not None:
-        job = jobs.get(req.scan_job_id)
-        result = matching_result(job.snapshot()) if job is not None else None
-        if result is None:
-            raise HTTPException(
-                status_code=409,
-                detail="The preview is no longer available. Scan again.",
-            )
-        return result
-
-    # Older callers leave out the job ID after previewing this folder.
-    for snapshot in jobs.snapshots(tool="dep-upgrade", state="done"):
-        if (result := matching_result(snapshot)) is not None:
-            return result
-    return None
+    raise HTTPException(
+        status_code=409, detail="The preview is no longer available. Scan again."
+    )
 
 
 def _reviewed_uv_workspaces(
-    manifests: list[depsync.Manifest], preview: dict | None
+    manifests: list[depsync.Manifest], preview: dict
 ) -> dict[Path, list[tuple[depsync.Manifest, dict]]]:
-    if preview is None:
-        return {}
     reviewed = {t["rel"]: t for t in preview["targets"] if t["kind"] == "uv"}
     uv_targets = [manifest for manifest in manifests if manifest.kind == "uv"]
     if reviewed.keys() != {manifest.rel for manifest in uv_targets}:
@@ -445,27 +396,7 @@ def _reviewed_uv_workspaces(
         if target.get("uv_fingerprint") != fingerprints[workspace]:
             raise _StalePreviewError(depsync.UV_PREVIEW_STALE)
 
-    # Write path-source projects before the projects whose locks describe them.
-    owners = {
-        manifest.path.parent.resolve(): workspace
-        for workspace, targets in groups.items()
-        for manifest, _ in targets
-    }
-    ordered: dict[Path, list[tuple[depsync.Manifest, dict]]] = {}
-    visiting: set[Path] = set()
-
-    def place(workspace: Path) -> None:
-        if workspace in ordered or workspace in visiting:
-            return
-        visiting.add(workspace)
-        for project in sorted(uv_local_projects(workspace)):
-            if (owner := owners.get(project)) is not None:
-                place(owner)
-        ordered[workspace] = groups[workspace]
-
-    for workspace in groups:
-        place(workspace)
-    return ordered
+    return groups
 
 
 def _apply_manifests(
@@ -474,22 +405,16 @@ def _apply_manifests(
     canonical_root: str,
     locks: dict[depsync.Manifest, set[Path]],
     *,
-    preview: dict | None = None,
-    job: Job | None = None,
+    preview: dict,
 ) -> ApplyOut:
-    # A manifest write/relock and each commit are indivisible cancellation units.
-    # Never interrupt one halfway through or claim that cancellation rolls it back.
-    releases = RuntimeReleases()
     reviewed_uv = _reviewed_uv_workspaces(manifests, preview)
     reviewed = {
-        (target["rel"], target["kind"]): target
-        for target in (preview["targets"] if preview is not None else [])
+        (target["rel"], target["kind"]): target for target in preview["targets"]
     }
 
     def turn(target: depsync.Manifest, uv_order: dict[Path, int]) -> tuple[bool, int]:
         workspace = target.workspace or target.path.parent
-        # Resolve dependencies with the current pins before switching the
-        # project versions, and path-source projects before their dependents.
+        # Resolve dependencies with the current pins before switching versions.
         return target.is_runtime, uv_order.get(workspace, 0)
 
     def apply_project(batch: list[depsync.Manifest]) -> list[dict]:
@@ -506,39 +431,18 @@ def _apply_manifests(
         uv_order = {workspace: rank for rank, workspace in enumerate(remaining_uv)}
         results = []
         for manifest in sorted(batch, key=lambda target: turn(target, uv_order)):
-            if job is not None:
-                if job.cancelled:
-                    break
-                job.set_message(f"Applying {manifest.rel} …")
-            if preview is not None and manifest.kind == "uv":
+            if manifest.kind == "uv":
                 workspace = manifest.workspace or manifest.path.parent
                 if targets := remaining_uv.pop(workspace, None):
-                    # Earlier path-source writes must not make this preview stale.
-                    applied = {
-                        path: text
-                        for result in results
-                        for path, text in result["originals"].items()
-                    }
-                    upcoming = [
-                        target
-                        for targets in remaining_uv.values()
-                        for target in targets
-                    ]
                     results.extend(
-                        depsync.write_reviewed_uv_workspace(
-                            workspace, targets, applied, upcoming
-                        )
+                        depsync.write_reviewed_uv_workspace(workspace, targets)
                     )
-            elif preview is not None:
+            else:
                 results.append(
                     depsync.write_manifest(
                         manifest, preview=reviewed[manifest.rel, manifest.kind]
                     )
                 )
-            elif manifest.is_runtime:
-                results.append(depsync.write_manifest(manifest, releases=releases))
-            else:
-                results.append(depsync.write_manifest(manifest))
         return results
 
     projects = _project_roots(Path(canonical_root), manifests)
@@ -551,14 +455,14 @@ def _apply_manifests(
     positions = {}
     first_uv_position: dict[Path, int] = {}
     for position, manifest in enumerate(ordered):
-        if preview is not None and manifest.kind == "uv":
+        if manifest.kind == "uv":
             workspace = manifest.workspace or manifest.path.parent
             position = first_uv_position.setdefault(workspace, position)
         positions[manifest.rel] = position
     results = sorted(write_order, key=lambda result: positions[result["rel"]])
     commits: list[dict] = []
 
-    if req.commit and not (job is not None and job.cancelled):
+    if req.commit:
         subject = (req.message or "").strip() or depsync.COMMIT_SUBJECT
         groups: dict[str, dict[Path, None]] = {}
         for result in results:
@@ -571,10 +475,6 @@ def _apply_manifests(
         commit_error = None
         committed_paths: set[Path] = set()
         for root, paths in groups.items():
-            if job is not None:
-                if job.cancelled:
-                    break
-                job.set_message(f"Committing changes in {root} …")
             sha, rels, git_err = depsync.commit_paths(root, subject, list(paths))
             if git_err:
                 commit_error = git_err
@@ -611,7 +511,6 @@ def _apply_manifests(
                 "kind": target["kind"],
                 "written": 0,
                 "bumps": [],
-                "skipped": [],
                 "error": target["error"]
                 or (depsync.PREVIEW_STALE if target["bumps"] else None),
             }
@@ -624,7 +523,6 @@ def _apply_manifests(
                 kind=r["kind"],
                 written=r["written"],
                 bumps=[BumpOut(**b) for b in r["bumps"]],
-                skipped=[SkippedOut(**s) for s in r["skipped"]],
                 error=r["error"],
             )
             for r in results

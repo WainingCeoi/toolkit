@@ -65,6 +65,11 @@ class StartIn(BaseModel):
 
 @router.post("/scan", response_model=ScanOut)
 def scan(req: ScanIn) -> ScanOut:
+    """List remuxable videos directly inside a folder.
+
+    Supply an absolute folder path. Pass the returned video paths as selected
+    to POST /remux/subtitles or POST /remux/start.
+    """
     files, error = list_videos(req.folder)
     if error is not None:
         raise HTTPException(status_code=400, detail=error)
@@ -73,6 +78,12 @@ def scan(req: ScanIn) -> ScanOut:
 
 @router.post("/subtitles", response_model=SubtitlesOut)
 def subtitles(req: SubtitlesIn) -> SubtitlesOut:
+    """Match selected videos to subtitles with the same filename stem.
+
+    Supply an absolute subtitle folder and video paths from POST /remux/scan.
+    Each match pairs a video with a subtitle path or null. Use these pairs
+    to build external_sub_map for POST /remux/start.
+    """
     matches, error = match_subtitles(req.sub_folder, req.selected)
     if error is not None:
         raise HTTPException(status_code=400, detail=error)
@@ -84,8 +95,24 @@ def subtitles(req: SubtitlesIn) -> SubtitlesOut:
     )
 
 
-@router.post("/start", response_model=JobStartedOut)
+@router.post(
+    "/start",
+    response_model=JobStartedOut,
+    openapi_extra={
+        "x-toolkit-confirm": "Write remuxed videos and overwrite matching output files."
+    },
+)
 def start(req: StartIn, jobs: JobsDep) -> JobStartedOut:
+    """Remux selected video, audio, and subtitle tracks with FFmpeg.
+
+    Track indices start at zero within each stream type. audio_value is one
+    index, or comma-separated indices when multi_audio is true. An empty
+    string with multi_audio selects no audio. With use_external_sub enabled,
+    external_sub_map maps each selected video path to a subtitle path or null.
+    A matched external subtitle replaces the selected internal subtitle.
+    FFmpeg writes each input basename in the absolute out_folder and can
+    overwrite existing outputs. Returns a job_id for counts and failures.
+    """
     if not req.selected:
         raise HTTPException(
             status_code=400, detail="❌ Please select at least one video."

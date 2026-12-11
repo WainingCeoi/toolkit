@@ -11,7 +11,6 @@ import type {
   JobCancel,
   JobStarted,
   MagnetConfig,
-  MarkdownHealth,
   PhotoFilterPayload,
   PickFolderResult,
   PurgeScanResult,
@@ -291,7 +290,6 @@ export const api = {
     request<JobStarted>('/doc-to-pdf', { method: 'POST', body: formData }),
   docToMarkdown: (formData: FormData) =>
     request<JobStarted>('/doc-to-markdown', { method: 'POST', body: formData }),
-  docmdHealth: () => request<MarkdownHealth>('/doc-to-markdown/health'),
 
   whatsappChats: () => request<{ chats: WhatsAppChat[] }>('/whatsapp/chats'),
   whatsappExport: (chatId: number) =>

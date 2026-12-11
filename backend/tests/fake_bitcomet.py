@@ -9,7 +9,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from toolkit_engine.aescbc import encrypt_cbc
+from toolkit_engine.bitcomet import encrypt_cbc
 from toolkit_engine.torrent import parse_magnet, parse_torrent
 
 SERVER_NAME = "BitComet-Test"

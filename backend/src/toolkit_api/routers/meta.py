@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
-from toolkit_engine import bitcomet, docmd
+from toolkit_engine import bitcomet
 
 from ..schemas import CategoryOut, HealthOut, ToolOut
 
@@ -97,8 +97,8 @@ CATEGORIES = [
                 slug="dep-upgrade",
                 title="📦 Dependency Upgrader",
                 description=(
-                    "Review package updates and interpreter patches for Python and "
-                    "Node.js. Apply them with an optional commit."
+                    "Review uv and pnpm package updates and Python patches. "
+                    "Apply them with an optional commit."
                 ),
             ),
             ToolOut(
@@ -142,6 +142,10 @@ def disabled_slugs() -> set[str]:
 
 @router.get("/tools", response_model=list[CategoryOut])
 def tools() -> list[CategoryOut]:
+    """List enabled Toolkit tools by category.
+
+    Each entry includes its slug, display name, and description.
+    """
     disabled = disabled_slugs()
     if not disabled:
         return CATEGORIES
@@ -155,10 +159,13 @@ def tools() -> list[CategoryOut]:
 
 @router.get("/health", response_model=HealthOut)
 def health() -> HealthOut:
+    """Check the backend and selected workspace dependencies.
+
+    Reports availability of FFmpeg, LibreOffice, and the local BitComet configuration.
+    """
     return HealthOut(
         ffmpeg=shutil.which("ffmpeg") is not None,
         soffice=_soffice_available(),
-        mineru=docmd.find_mineru() is not None,
         # BitComet is a .app, not on PATH; its config file is the install signal.
         bitcomet=bitcomet.CONFIG_PATH.exists(),
     )

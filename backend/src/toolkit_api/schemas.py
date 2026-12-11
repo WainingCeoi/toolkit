@@ -42,7 +42,6 @@ class HealthOut(BaseModel):
     ok: bool = True
     ffmpeg: bool
     soffice: bool
-    mineru: bool
     bitcomet: bool
 
 

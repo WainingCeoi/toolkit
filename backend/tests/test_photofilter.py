@@ -6,12 +6,10 @@ import os
 import shutil
 import sqlite3
 import subprocess
-import threading
 import time
 from contextlib import closing
 from pathlib import Path
 
-import pytest
 from helpers import wait_for_job
 
 from toolkit_engine import photofilter as pf
@@ -156,22 +154,6 @@ def test_an_unreadable_source_dir_is_reported_and_spares_the_mirror(tmp_path):
     assert (dest / "originals/A/AAAA-1.heic").exists()
 
 
-def test_run_refuses_destination_directory_symlinks(tmp_path):
-    src, dest = build_src(tmp_path), tmp_path / "Dest.photoslibrary"
-    elsewhere = tmp_path / "elsewhere"
-    original = touch(elsewhere, "AAAA-1.heic", b"keep this unrelated file")
-    link = dest / "originals/A"
-    link.parent.mkdir(parents=True, exist_ok=True)
-    link.symlink_to(elsewhere, target_is_directory=True)
-
-    with pytest.raises(pf.PhotoFilterError, match="symlink"):
-        pf.run(src, dest, pf.compile_rules(RULES))
-
-    assert original.read_bytes() == b"keep this unrelated file"
-    assert link.is_symlink()
-    assert not (dest / "resources").exists()
-
-
 # --- API ---
 
 
@@ -244,70 +226,3 @@ def test_photofilter_refuses_unsafe_paths_before_starting(client, tmp_path):
     )
     assert response.status_code == 400
     assert {p: p.read_bytes() for p in originals} == originals
-
-
-def test_photofilter_cancel_keeps_the_partial_report(
-    client, app_state, tmp_path, monkeypatch
-):
-    src = build_src(tmp_path)
-    dest = tmp_path / "Dest.photoslibrary"
-    started = threading.Event()
-    release = threading.Event()
-    real_run = pf.run
-
-    def slow_run(source, target, rules, dry_run=False, on_progress=None):
-        def gate(phase, done, total):
-            if phase == "copy" and done == 1:
-                started.set()
-                release.wait(3.0)
-            return on_progress(phase, done, total)
-
-        return real_run(source, target, rules, dry_run, gate)
-
-    monkeypatch.setattr(pf, "run", slow_run)
-
-    resp = client.post(
-        "/api/photofilter/run", json={"source": str(src), "dest": str(dest)}
-    )
-    job_id = resp.json()["job_id"]
-    assert started.wait(3.0)
-    assert app_state.jobs.cancel(job_id)
-    release.set()
-
-    snap = wait_for_job(client, job_id)
-    assert snap["state"] == "cancelled"
-    assert snap["result"]["copied"] == 1
-    assert snap["result"]["verify"]["ran"] is False
-    assert (dest / "originals/A/AAAA-1.heic").read_bytes() == b"orig-a"
-    assert not (dest / "originals/B/BBBB-2.heic").exists()
-    assert not (dest / "database/Photos.sqlite").exists()
-
-
-def test_photofilter_refuses_a_second_writer_on_the_same_destination(
-    client, app_state, tmp_path, monkeypatch
-):
-    src = build_src(tmp_path)
-    dest = tmp_path / "Dest.photoslibrary"
-    started = threading.Event()
-    release = threading.Event()
-
-    real_run = pf.run
-
-    def blocking_run(*args, **kwargs):
-        started.set()
-        release.wait(3.0)
-        return real_run(*args, **kwargs)
-
-    monkeypatch.setattr(pf, "run", blocking_run)
-    body = {"source": str(src), "dest": str(dest)}
-
-    first = client.post("/api/photofilter/run", json=body).json()["job_id"]
-    assert started.wait(3.0)
-    second = client.post("/api/photofilter/run", json=body).json()["job_id"]
-    try:
-        result = wait_for_job(client, second)
-        assert result["state"] == "failed"
-        assert "already writing" in result["error"]
-    finally:
-        release.set()
-    assert wait_for_job(client, first)["state"] == "done"

@@ -11,7 +11,7 @@
 | Doc to Markdown | Convert PDFs, Office documents, and images into Markdown text. |
 | Cache Purge | Find cache and junk files, review the results, then delete them. |
 | Photos Library Filter | Create a copy of a Photos library without its caches, preserving originals and edits. |
-| Dependency Upgrader | Review and apply uv, npm, and pnpm package updates and Python and Node.js interpreter patches, with an optional commit. |
+| Dependency Upgrader | Review and apply uv and pnpm package updates and Python patches, with an optional commit. |
 | WhatsApp Chat Exporter | Export one WhatsApp chat as a ZIP with JSONL, replies, reactions, and local attachments. |
 | Optimized-IP Subscription | Replace server addresses in proxy configurations and generate subscription links. |
 
@@ -30,13 +30,13 @@ Install these only if you use the corresponding tool:
 | Web Images to PDF | [Google Chrome](https://www.google.com/chrome/) |
 | Doc to PDF | [LibreOffice](https://www.libreoffice.org/) — with Homebrew: `brew install --cask libreoffice` |
 
-Doc to Markdown uses [MinerU](https://github.com/opendatalab/MinerU). Setup includes
-it on Apple silicon Macs; its models download during the first conversion,
-which can take longer. Intel Macs skip it because its dependencies are unsupported.
+Setup includes [MinerU](https://github.com/opendatalab/MinerU) for Doc to Markdown.
+The first conversion can take longer while MinerU downloads its models.
 The converter uses MinerU 4's local parsing tiers: Standard by default for PDFs
 and images, or native Flash parsing for Office files. Basic uses smaller OCR,
 table, and formula models; Advanced spends more time on difficult layouts.
-To omit this converter on any Mac, use the [`EXTRAS=` option](development.md#commands).
+To hide Doc to Markdown, set `TOOLKIT_DISABLED_TOOLS=doc-to-markdown` in
+`backend/.env` and restart Toolkit.
 
 ## Magnet Scraper
 
@@ -49,7 +49,7 @@ and are saved to `backend/.env`; automatic runs keep the stopping point updated.
 Scan results are grouped by project, even when you scan just one project.
 Groups with proposed updates or scan errors open by default. Expand an
 up-to-date project to see the checked files grouped by directory. **Apply**
-uses the proposed updates from the whole scan. For npm, pnpm, and interpreter
+uses the proposed updates from the whole scan. For pnpm and Python
 pins, it writes the reviewed versions. If a reviewed entry has changed, Apply
 reports that file as stale and asks you to scan again.
 If the result belongs to another folder, the page prompts you to scan the
@@ -59,51 +59,34 @@ When the selected folder contains multiple projects, scanning and applying
 process up to four independent projects at a time. A `backend/` and `frontend/`
 pair counts as one project, including inside a shared Git repository. Each
 project keeps its usual order, including updating dependencies before changing
-interpreter pins. Projects that share a workspace or lockfile run in sequence,
-as do projects linked through uv path sources when applying. Optional Git
-commits run in order after the updates finish.
+Python pins. Projects that share a workspace or lockfile run in sequence.
+Optional Git commits run in order after the updates finish.
 
 After applying, the result shows actual version changes by project and file.
-Open the notices to see any updates that failed or were skipped, and the
+Open the notices to see any updates that failed, and the
 commit list to see the commit hashes and files.
 
-Scanning previews uv dependency upgrades. The project’s `uv.lock` is written
-only when you select **Apply** and there are uv dependency upgrades to apply.
-A uv project that refers to an upgraded project through a path source has its
-existing `uv.lock` refreshed as well, even with no upgrades of its own.
+Scanning previews uv dependency upgrades for individual projects and for
+workspaces with all members inside the workspace root. The project’s `uv.lock`
+is written only when you select **Apply** and there are uv dependency upgrades
+to apply.
 Temporary uv staging skips unreadable directories unrelated to resolution.
-If the directory before the first wildcard in an external member pattern
-is inaccessible (such as `../shared` in `../shared/*`), the scan reports
-its path and stops.
-Scanning refreshes npm and pnpm lockfiles. Without a completed scan of the
-folder (possible only through the API or MCP), Apply does not upgrade uv
-dependencies; it only raises their minimum versions to the versions already
-in `uv.lock`. Without a completed scan, Apply looks up current npm and pnpm
-versions and compatible interpreter patches when it runs.
+Scanning refreshes pnpm lockfiles. To apply from the CLI or API, pass
+the reviewed scan's job ID as `scan_job_id` for the same folder.
 
-Scanning skips members of Yarn and Bun workspaces, including when the selected
-folder is a member.
-
-For npm and pnpm, only entries in `dependencies`, `devDependencies`, and
+Scanning treats every `package.json` with a dependency table as a pnpm project.
+Only entries in `dependencies`, `devDependencies`, and
 `optionalDependencies` written as `1.2.3`, `^1.2.3`, `~1.2.3`, or `>=1.2.3`
 are upgraded. Anything else is left unchanged and is not listed, including
 `peerDependencies`, partial versions such as `^1.2` or `1.x`, pnpm `catalog:`
 entries (and the catalog versions in `pnpm-workspace.yaml`), `workspace:`
 links, aliases, dist-tags, URLs, and compound ranges.
-For stable version declarations, npm and pnpm propose only stable releases.
-For npm projects, missing `npm outdated` entries are checked against the
-project's configured registry, even without `node_modules`. A failed lookup is
-reported on that project's manifest.
+For stable version declarations, pnpm upgrades use only stable releases.
 
-Dependency Upgrader checks exact interpreter pins in `.python-version`,
-`.node-version`, and `.nvmrc`. It proposes the newest available stable patch
-within each pin's current major and minor version. Python patches come from
-uv's available Python versions, and Node.js patches come from the Node.js
-release index. A newer minor release, such as Node.js 22.12 for a 22.11 pin,
-is not proposed. For pnpm projects, the scan shows the `package.json` change
-when its Node runtime version exactly matches the old pin. Apply syncs both
-pins and refreshes the pnpm lockfile. A failed write or refresh restores all
-three files. Use your project's version manager to select the new interpreter.
+Dependency Upgrader checks exact Python pins in `.python-version` against
+uv's available Python versions. It proposes the newest available stable patch
+within each pin's current major and minor version. Use your project's version
+manager to select the updated Python version after applying the change.
 
 ## WhatsApp Chat Exporter
 

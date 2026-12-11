@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 import threading
@@ -19,8 +18,6 @@ LOCAL_LABEL = "This Mac"
 
 # Only the owner can read a database holding remote-access passwords.
 FILE_MODE = 0o600
-
-LEGACY_FILENAME = "bitcomet-devices.json"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS devices (
@@ -97,10 +94,6 @@ class DeviceBook:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn, conn:
             conn.executescript(SCHEMA)
-            legacy = self._import_legacy(conn)
-        # Keep the source until the imported rows have committed successfully.
-        if legacy is not None:
-            legacy.unlink(missing_ok=True)
         # After the schema lands, so the chmod always has a file to act on.
         os.chmod(self.path, FILE_MODE)
 
@@ -108,42 +101,6 @@ class DeviceBook:
         conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
         return conn
-
-    def _import_legacy(self, conn: sqlite3.Connection) -> Path | None:
-        """Import the pre-database JSON book once; OR IGNORE keeps a rerun harmless."""
-        legacy = self.path.parent / LEGACY_FILENAME
-        if not legacy.exists():
-            return None
-        try:
-            body = json.loads(legacy.read_text())
-        except OSError, ValueError:
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
-
-        rows = body.get("devices")
-        for row in rows if isinstance(rows, list) else []:
-            if not isinstance(row, dict) or "id" not in row or "url" not in row:
-                continue
-            conn.execute(
-                "INSERT OR IGNORE INTO devices (id, label, url, username, password)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (
-                    str(row["id"]),
-                    str(row.get("label") or ""),
-                    str(row["url"]),
-                    str(row.get("username") or ""),
-                    str(row.get("password") or ""),
-                ),
-            )
-        active = str(body.get("active") or "")
-        if active:
-            conn.execute(
-                "INSERT OR IGNORE INTO device_settings (key, value)"
-                " VALUES ('active', ?)",
-                (active,),
-            )
-        return legacy
 
     def _saved(self) -> list[Device]:
         try:

@@ -18,6 +18,12 @@ router = APIRouter(prefix="/doc-to-pdf", tags=["doc-to-pdf"])
 
 @router.post("", response_model=JobStartedOut)
 def convert(state: StateDep, files: list[UploadFile] | None = None) -> JobStartedOut:
+    """Convert uploaded Word documents to clean PDFs with LibreOffice.
+
+    Upload one or more .docx files. Each conversion accepts tracked changes
+    and removes comments. Poll the returned job_id for per-file failures and
+    result.artifact_id, which downloads a ZIP of successful PDFs.
+    """
     if not files:
         raise HTTPException(
             status_code=400,

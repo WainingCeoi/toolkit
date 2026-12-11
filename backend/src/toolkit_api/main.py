@@ -7,9 +7,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 
 from .jobs import JobCapacityError, JobRegistryClosedError
@@ -91,8 +92,18 @@ def create_app(state: AppState | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
+    def mount_routes(router: APIRouter, prefix: str = "/api") -> None:
+        # Publish the docstring's first line in the operation index and the
+        # remaining paragraphs as its detailed description.
+        for route in router.routes:
+            if isinstance(route, APIRoute) and route.description and not route.summary:
+                summary, _, notes = route.description.partition("\n")
+                route.summary = summary
+                route.description = notes.strip()
+        app.include_router(router, prefix=prefix)
+
     for api_router in (meta.router, fs.router, jobs.router):
-        app.include_router(api_router, prefix="/api")
+        mount_routes(api_router)
 
     # TOOLKIT_DISABLED_TOOLS is a kill switch: disabled routers are never mounted.
     disabled = disabled_slugs()
@@ -111,10 +122,10 @@ def create_app(state: AppState | None = None) -> FastAPI:
         ("whatsapp", whatsapp.router),
     ):
         if slug not in disabled:
-            app.include_router(api_router, prefix="/api")
+            mount_routes(api_router)
     # Public /sub/{id} for proxy clients; gated by SUB_ACCESS_TOKEN in the router.
     if "subscription" not in disabled:
-        app.include_router(subs.public_router)
+        mount_routes(subs.public_router, prefix="")
 
     # The built frontend, mounted last so it only catches unmatched paths.
     if not provided:

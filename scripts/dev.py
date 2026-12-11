@@ -72,7 +72,7 @@ def run(args, *, cwd=ROOT, env=None, capture=False, quiet=False, check=True):
 
 
 def preparation_options():
-    for command in ("uv", "pnpm"):
+    for command in ("uv", "pnpm", "node"):
         if not shutil.which(command):
             raise RuntimeError(
                 f"{command} is required. See docs/getting-started.md for setup."
@@ -91,11 +91,8 @@ def preparation_options():
             raise RuntimeError(f"Missing setup input {path.relative_to(ROOT)}.")
 
     pin = (BACKEND / ".python-version").read_text().strip()
-    extras = os.environ["EXTRAS"].split()
-    if set(extras) - {"docmd"}:
-        raise RuntimeError("EXTRAS supports docmd or an empty value.")
-    # Read the existing lock and project metadata before allowing a reset.
-    run(["uv", "lock", "--check", "--offline"], cwd=BACKEND, env=uv_environment())
+    # Resolve dependencies before allowing a reset so a failure preserves local data.
+    run(["uv", "lock"], cwd=BACKEND, env=uv_environment())
     # This check only compares local inputs and must work with no registry cache.
     run(
         [
@@ -109,7 +106,7 @@ def preparation_options():
         cwd=FRONTEND,
         env=dict(os.environ, PNPM_CONFIG_TRUST_LOCKFILE="true"),
     )
-    return pin, extras
+    return pin
 
 
 def uv_environment():
@@ -149,7 +146,7 @@ def require_local_path(path, *, directory=False):
         raise RuntimeError(f"{relative} is not a checkout-owned {kind}.")
 
 
-def prepare(pin, extras):
+def prepare(pin):
     for directory in (BACKEND / ".venv", FRONTEND / "node_modules"):
         require_local_path(directory, directory=True)
     require_local_path(ENV_FILE)
@@ -157,14 +154,7 @@ def prepare(pin, extras):
         with TEMPLATE.open("rb") as template, ENV_FILE.open("xb") as config:
             shutil.copyfileobj(template, config)
 
-    if not extras:
-        print(
-            "MinerU is omitted. Set TOOLKIT_DISABLED_TOOLS=doc-to-markdown "
-            "in backend/.env to hide its tool."
-        )
     sync = ["uv", "sync", "--locked", "--dev", "--managed-python", "--python", pin]
-    for extra in extras:
-        sync.extend(["--extra", extra])
     uv_env = uv_environment()
     if run(
         [*sync, "--check"], cwd=BACKEND, env=uv_env, quiet=True, check=False
@@ -323,8 +313,7 @@ def check_databases(database):
                 raise RuntimeError(
                     f"Unsupported SQLite schema version in {path.relative_to(ROOT)}."
                 )
-    for name in ("bitcomet-device-id", "bitcomet-devices.json"):
-        require_local_path(database.with_name(name))
+    require_local_path(database.with_name("bitcomet-device-id"))
 
 
 def initialize_databases():
@@ -392,7 +381,7 @@ def dev():
         raise RuntimeError("PORT and FRONTEND_PORT must be different.")
     check_port("PORT", api_port)
     check_port("FRONTEND_PORT", frontend_port)
-    prepare(*preparation_options())
+    prepare(preparation_options())
     env = development_env(frontend_port)
     # Recheck after dependency preparation, which can take a while on first use.
     check_port("PORT", api_port)
@@ -449,15 +438,14 @@ def init():
     from reset_local import reset_checkout
 
     check_idle()
-    options = preparation_options()
+    pin = preparation_options()
 
     def ready_to_reset():
-        pin, _ = options
         run(["uv", "python", "install", pin], cwd=BACKEND, env=uv_environment())
         check_idle()
 
     if reset_checkout(ROOT, ready_to_reset):
-        prepare(*options)
+        prepare(pin)
         initialize_databases()
         print("Local environment rebuilt. Run make dev to start Toolkit.")
 

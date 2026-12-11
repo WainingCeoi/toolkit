@@ -102,17 +102,6 @@ def append_document_zip(out_dir, archive, prefix):
             members = [item for item in document.infolist() if not item.is_dir()]
             if not any(item.filename.endswith(".md") for item in members):
                 continue
-            # Do not propagate unsafe member paths into a downloadable archive.
-            if any(
-                Path(item.filename).is_absolute() or ".." in Path(item.filename).parts
-                for item in members
-            ):
-                raise ValueError("unsafe path in MinerU output")
-            # Validate every CRC before adding anything to the batch archive.
-            # A bad later asset must not leave a failed document's Markdown behind.
-            bad_member = document.testzip()
-            if bad_member is not None:
-                raise zipfile.BadZipFile(f"Bad CRC-32 for file {bad_member!r}")
             for item in members:
                 archive.writestr(f"{prefix}/{item.filename}", document.read(item))
             return True

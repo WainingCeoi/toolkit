@@ -94,6 +94,14 @@ def _qr_png(text: str) -> bytes:
 # --- /api/subs/... ---
 @router.post("/generate", response_model=SubscriptionOut)
 def generate(req: GenerateIn, request: Request, store: StoreDep) -> SubscriptionOut:
+    """Generate and save a subscription using preferred endpoints.
+
+    Supply one vmess, vless, or trojan link per line, or a base64 subscription.
+    Separate host[:port][#remark] entries in preferred_ips with newlines,
+    commas, or semicolons. keep_original_host preserves the original Host and
+    SNI when replacing servers. Returns sub_id, a preview, and client URLs
+    that may include the access token. Equivalent inputs reuse the saved ID.
+    """
     try:
         parsed_nodes = core.parse_node_links(req.node_links)
         parsed_eps = core.parse_preferred_endpoints(req.preferred_ips)
@@ -168,6 +176,10 @@ def generate(req: GenerateIn, request: Request, store: StoreDep) -> Subscription
 
 @router.get("/history", response_model=list[HistoryItemOut])
 def history(store: StoreDep) -> list[dict]:
+    """List the 50 most recently saved subscriptions.
+
+    Returns IDs, node counts, name prefixes, and creation times, newest first.
+    """
     return store.list_subscriptions(50)
 
 
@@ -175,6 +187,11 @@ def history(store: StoreDep) -> list[dict]:
 def load_subscription(
     sub_id: str, request: Request, store: StoreDep
 ) -> SubscriptionOut:
+    """Read a saved subscription's node preview and client URLs.
+
+    Use the returned URLs to subscribe in a client. They include the access
+    token when one is configured.
+    """
     record = store.get_subscription(sub_id)
     if not record:
         raise HTTPException(
@@ -194,19 +211,23 @@ def load_subscription(
 
 @router.delete("/{sub_id}")
 def delete_subscription(sub_id: str, store: StoreDep) -> dict:
+    """Delete a saved subscription.
+
+    Its client URLs stop serving the configuration.
+    """
     store.delete_subscription(sub_id)
     return {"ok": True}
-
-
-@router.get("/{sub_id}/urls")
-def subscription_urls(sub_id: str, request: Request) -> dict[str, str]:
-    return _build_urls(sub_id, request)
 
 
 @router.get("/{sub_id}/render")
 def render_subscription(
     sub_id: str, request: Request, store: StoreDep, target: str = "raw"
 ) -> Response:
+    """Download the rendered configuration for a saved subscription.
+
+    Set target to raw (base64), clash, surge, or json. The configuration
+    contains node credentials.
+    """
     record = store.get_subscription(sub_id)
     if not record:
         raise HTTPException(
@@ -230,6 +251,11 @@ def render_subscription(
 
 @router.get("/{sub_id}/qr.png")
 def subscription_qr(sub_id: str, request: Request) -> Response:
+    """Download a QR code for the raw subscription URL.
+
+    The PNG encodes the access token when configured. Use GET /subs/{sub_id}
+    to check that the subscription exists.
+    """
     raw_url = _build_urls(sub_id, request)["raw (Shadowrocket / V2rayN)"]
     return Response(content=_qr_png(raw_url), media_type="image/png")
 
@@ -240,6 +266,11 @@ _CORS = {"Access-Control-Allow-Origin": "*"}
 
 @public_router.get("/sub/{sub_id}")
 def serve_subscription(sub_id: str, request: Request, store: StoreDep) -> Response:
+    """Serve a saved subscription to a proxy client.
+
+    The client user agent selects the format unless target specifies one.
+    Supply token when configured and set download=1 for an attachment.
+    """
     # The token gate must run before the id lookup.
     token = config.ACCESS_TOKEN
     if token and request.query_params.get("token", "") != token:
