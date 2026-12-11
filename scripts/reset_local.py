@@ -240,7 +240,6 @@ def _verify_rebuild_paths(root: Path, plan: dict[str, Deletion]) -> None:
         "backend/data": stat.S_ISDIR,
         "backend/.venv": None,
         "frontend/node_modules": None,
-        "backend/data/bitcomet-devices.json": None,
     }
     for db in ("sub.db", "torrents.db"):
         for suffix in ("", "-journal", "-shm", "-wal"):

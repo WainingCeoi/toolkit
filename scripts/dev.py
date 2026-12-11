@@ -313,8 +313,7 @@ def check_databases(database):
                 raise RuntimeError(
                     f"Unsupported SQLite schema version in {path.relative_to(ROOT)}."
                 )
-    for name in ("bitcomet-device-id", "bitcomet-devices.json"):
-        require_local_path(database.with_name(name))
+    require_local_path(database.with_name("bitcomet-device-id"))
 
 
 def initialize_databases():

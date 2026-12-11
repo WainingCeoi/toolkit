@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from contextlib import closing
 
@@ -48,46 +47,3 @@ def test_a_locked_book_is_not_replaced_with_an_empty_database(book, monkeypatch)
 
     assert not book.path.with_name("torrents.db.corrupt").exists()
     assert DeviceBook(book.path).active().id == device.id
-
-
-def legacy_body():
-    return {
-        "active": "abc123",
-        "devices": [
-            {
-                "id": "abc123",
-                "label": "Intel Mac",
-                "url": "http://192.168.110.27:10447",
-                "username": "webui",
-                "password": "s3cret",
-            }
-        ],
-    }
-
-
-def test_a_failed_import_commit_preserves_the_legacy_file(tmp_path, monkeypatch):
-    legacy = tmp_path / "bitcomet-devices.json"
-    original = json.dumps(legacy_body())
-    legacy.write_text(original)
-    path = tmp_path / "torrents.db"
-    original_connect = DeviceBook._connect
-
-    def without_commit(self):
-        conn = original_connect(self)
-        conn.set_authorizer(
-            lambda action, operation, *_: (
-                sqlite3.SQLITE_DENY
-                if action == sqlite3.SQLITE_TRANSACTION and operation == "COMMIT"
-                else sqlite3.SQLITE_OK
-            )
-        )
-        return conn
-
-    with monkeypatch.context() as patch:
-        patch.setattr(DeviceBook, "_connect", without_commit)
-        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
-            DeviceBook(path)
-
-    assert legacy.read_text() == original
-    assert DeviceBook(path).active().id == "abc123"
-    assert not legacy.exists()
