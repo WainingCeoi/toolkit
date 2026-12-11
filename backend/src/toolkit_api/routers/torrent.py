@@ -88,7 +88,11 @@ class StatusOut(BaseModel):
 
 @router.get("/status", response_model=StatusOut)
 def status(state: StateDep) -> dict:
-    """Always answers, even with no engine: this is the diagnostic endpoint."""
+    """Check the active BitComet connection and its download folders.
+
+    Returns running, a connection diagnostic, and save_folders on the
+    selected device. A first connection can pair the backend with BitComet.
+    """
     book = state.devices
     device = book.active() if book is not None else None
     torrents = state.torrents
@@ -151,12 +155,21 @@ def _listing(book) -> dict:
 
 @router.get("/devices", response_model=DeviceListOut)
 def list_devices(book: DevicesDep) -> dict:
+    """List available BitComet devices and the active device ID.
+
+    Use a returned id to select or edit a device. has_password reports
+    whether credentials have been saved for that device.
+    """
     return _listing(book)
 
 
 @router.post("/devices", response_model=DeviceListOut)
 def add_device(payload: DeviceIn, book: DevicesDep, state: StateDep) -> dict:
-    """Save a remote BitComet and switch to it."""
+    """Save a remote BitComet connection and select it for all clients.
+
+    Supply the Web UI username and password. Reusing a saved URL updates
+    its credentials and label. Switching connections clears metadata watches.
+    """
     previous = book.active()
     try:
         device = book.add(
@@ -172,6 +185,11 @@ def add_device(payload: DeviceIn, book: DevicesDep, state: StateDep) -> dict:
 def update_device(
     device_id: str, payload: DeviceIn, book: DevicesDep, state: StateDep
 ) -> dict:
+    """Update a saved remote BitComet connection.
+
+    Blank fields keep their saved values. Changing the active address or
+    credentials resets pending metadata watches. Returns the updated device list.
+    """
     previous = book.active()
     try:
         device = book.update(
@@ -192,6 +210,11 @@ def update_device(
 
 @router.delete("/devices/{device_id}", response_model=DeviceListOut)
 def remove_device(device_id: str, book: DevicesDep, state: StateDep) -> dict:
+    """Forget a saved remote BitComet connection.
+
+    Removing the active device selects the local device and clears pending
+    metadata watches. Returns the updated device list and active ID.
+    """
     previous = book.active()
     try:
         book.remove(device_id)
@@ -206,6 +229,11 @@ def remove_device(device_id: str, book: DevicesDep, state: StateDep) -> dict:
 
 @router.post("/devices/{device_id}/select", response_model=DeviceListOut)
 def select_device(device_id: str, book: DevicesDep, state: StateDep) -> dict:
+    """Select the BitComet device for subsequent torrent operations.
+
+    Switching devices affects every client and clears pending metadata watches.
+    Returns the device list and active ID.
+    """
     previous = book.active()
     try:
         device = book.select(device_id)
@@ -217,7 +245,12 @@ def select_device(device_id: str, book: DevicesDep, state: StateDep) -> dict:
 
 @router.post("/devices/test", response_model=DeviceTestOut)
 def test_device(payload: DeviceTestIn, book: DevicesDep) -> DeviceTestOut:
-    """Try an address and credentials without saving them."""
+    """Check BitComet credentials and list the device's download folders.
+
+    Supply a saved device id to reuse its password when password is blank.
+    This probe can pair the backend with BitComet. Check ok and detail for
+    the outcome.
+    """
     password = payload.password
     if not password and payload.id and payload.id != LOCAL_ID:
         try:
@@ -254,7 +287,13 @@ def resolve(
     file: Annotated[UploadFile | None, File()] = None,
     save_dir: Annotated[str, Form()] = "",
 ) -> dict:
-    """Stage a magnet or a .torrent and report its file list when known."""
+    """Stage a magnet link or uploaded .torrent on the active BitComet device.
+
+    save_dir is on the BitComet device and is fixed when the task is created.
+    A new magnet runs to fetch metadata and may begin downloading files.
+    A new .torrent upload starts paused. Returns infohash, ready, and files.
+    If metadata is pending, poll GET /torrent/resolve/{infohash}.
+    """
     # Keep this a sync def: blocking BitComet calls in an async def stall the loop.
     if file is not None:
         data = file.file.read()
@@ -281,6 +320,12 @@ def resolve(
 
 @router.get("/resolve/{infohash}")
 def poll_resolve(infohash: str, torrents: TorrentsDep) -> dict:
+    """Poll a staged torrent for metadata and selectable file indices.
+
+    The first ready poll deselects all files in a newly staged magnet. If
+    metadata times out, polling discards the task Toolkit staged. Pass the
+    infohash and chosen file indices to POST /torrent when ready.
+    """
     try:
         return torrents.poll_resolve(infohash)
     except KeyError as exc:
@@ -292,7 +337,12 @@ def poll_resolve(infohash: str, torrents: TorrentsDep) -> dict:
 
 @router.post("")
 def send(payload: SendIn, torrents: TorrentsDep) -> dict:
-    """The handover. After this the task is BitComet's and this app forgets it."""
+    """Start a BitComet download with the selected files.
+
+    Supply the infohash and at least one file index from the resolve response.
+    BitComet deselects other files and starts the task. Returns its task_id
+    and infohash. Manage the running download in BitComet.
+    """
     try:
         return torrents.send(payload.infohash, payload.selected)
     except KeyError as exc:
@@ -307,7 +357,11 @@ def send(payload: SendIn, torrents: TorrentsDep) -> dict:
 
 @router.delete("/{infohash}")
 def discard(infohash: str, torrents: TorrentsDep) -> dict:
-    """Cancel a staged torrent the user decided against, before it is sent."""
+    """Discard a staged torrent before handing it to BitComet.
+
+    Removes a task created by Toolkit from BitComet and keeps downloaded files.
+    Already handed-over tasks continue running.
+    """
     try:
         torrents.discard(infohash)
     except BitCometError as exc:

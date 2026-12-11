@@ -43,6 +43,11 @@ def _session_open(state) -> bool:
 
 @router.post("/open", response_model=StatusOut)
 def open_browser(req: OpenIn, state: StateDep) -> StatusOut:
+    """Open a web page in the backend's shared Chrome window.
+
+    Only one session can be open. Scroll in that window to load the desired
+    images before calling POST /webpdf/capture.
+    """
     # Hold the lock across check + launch + assign, or a double open leaks a driver.
     with state.browser_lock:
         if _session_open(state):
@@ -62,11 +67,19 @@ def open_browser(req: OpenIn, state: StateDep) -> StatusOut:
 
 @router.get("/status", response_model=StatusOut)
 def status(state: StateDep) -> StatusOut:
+    """Check whether the shared Chrome window is open.
+
+    The open flag reports the session used for web image capture.
+    """
     return StatusOut(open=_session_open(state))
 
 
 @router.post("/close", response_model=StatusOut)
 def close_browser(state: StateDep) -> StatusOut:
+    """Close the shared Chrome window.
+
+    This ends the current capture session for all callers.
+    """
     # Swap the slot out under the lock, then quit outside it (quit is slow).
     with state.browser_lock:
         session, state.browser = state.browser, None
@@ -77,6 +90,11 @@ def close_browser(state: StateDep) -> StatusOut:
 
 @router.post("/capture", response_model=CaptureOut)
 def capture(state: StateDep, artifacts: ArtifactsDep) -> CaptureOut:
+    """Capture images from the shared Chrome page into a PDF.
+
+    Reads src from img[class*=bi] elements in page order. Success closes the
+    session and returns the PDF's artifact_id, page count, and skipped count.
+    """
     try:
         with state.browser_lock:
             if not _session_open(state):

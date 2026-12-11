@@ -142,6 +142,10 @@ def disabled_slugs() -> set[str]:
 
 @router.get("/tools", response_model=list[CategoryOut])
 def tools() -> list[CategoryOut]:
+    """List enabled Toolkit tools by category.
+
+    Each entry includes its slug, display name, and description.
+    """
     disabled = disabled_slugs()
     if not disabled:
         return CATEGORIES
@@ -155,6 +159,11 @@ def tools() -> list[CategoryOut]:
 
 @router.get("/health", response_model=HealthOut)
 def health() -> HealthOut:
+    """Check the backend and its installed tool dependencies.
+
+    Reports availability of FFmpeg, LibreOffice, MinerU, and the local
+    BitComet configuration.
+    """
     return HealthOut(
         ffmpeg=shutil.which("ffmpeg") is not None,
         soffice=_soffice_available(),

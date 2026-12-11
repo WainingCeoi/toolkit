@@ -32,13 +32,32 @@ class PhotoFilterIn(BaseModel):
 
 @router.post("/dry-run", response_model=JobStartedOut)
 def dry_run(req: PhotoFilterIn, jobs: JobsDep) -> JobStartedOut:
-    """Plan and verify only. Nothing is written, not even the destination."""
+    """Preview and verify a filtered Photos library mirror.
+
+    Use absolute paths to the source library and a separate .photoslibrary
+    destination. rules takes one exclusion glob per line. Null uses the
+    defaults and an empty string disables the exclusion rules. Returns a
+    job_id for the plan and verification results without writing the mirror.
+    """
     return _submit(req, jobs, dry_run=True)
 
 
-@router.post("/run", response_model=JobStartedOut)
+@router.post(
+    "/run",
+    response_model=JobStartedOut,
+    openapi_extra={
+        "x-toolkit-confirm": (
+            "Write the destination Photos library and delete entries outside the plan."
+        )
+    },
+)
 def run(req: PhotoFilterIn, jobs: JobsDep) -> JobStartedOut:
-    """Mirror into the destination and delete what the plan does not contain."""
+    """Mirror a Photos library using the reviewed exclusions.
+
+    Reuse the absolute paths and rules from POST /photofilter/dry-run.
+    Copies files, snapshots databases, and deletes destination entries
+    absent from the plan. Returns a job_id for changes and verification results.
+    """
     return _submit(req, jobs, dry_run=False)
 
 

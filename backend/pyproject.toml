@@ -26,6 +26,9 @@ dependencies = [
     "webdriver-manager>=4.1.2",
 ]
 
+[project.scripts]
+toolkit = "toolkit_cli.main:main"
+
 # docmd: MinerU's local parsing stack; `make dev` and `make init` honor EXTRAS.
 [project.optional-dependencies]
 docmd = ["mineru>=4.3.0"]
@@ -41,7 +44,7 @@ build-backend = "hatchling.build"
 # `sources = ["src"]` strips the prefix so all packages land at the wheel root.
 [tool.hatch.build.targets.wheel]
 sources = ["src"]
-only-include = ["src/subgen", "src/toolkit_engine", "src/toolkit_api"]
+only-include = ["src/subgen", "src/toolkit_engine", "src/toolkit_api", "src/toolkit_cli"]
 
 [tool.uv]
 package = true

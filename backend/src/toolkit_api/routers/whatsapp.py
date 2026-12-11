@@ -45,6 +45,10 @@ DatabasePath = Annotated[Path, Depends(get_whatsapp_database_path)]
 
 @router.get("/chats")
 def list_chats(response: Response, db_path: DatabasePath) -> ChatsOut:
+    """List direct and group WhatsApp chats synced to the backend Mac.
+
+    Use a returned chat ID with POST /whatsapp/chats/export.
+    """
     try:
         chats = whatsapp.list_chats(db_path=db_path)
     except whatsapp.WhatsAppDatabaseError as exc:
@@ -55,6 +59,11 @@ def list_chats(response: Response, db_path: DatabasePath) -> ChatsOut:
 
 @router.post("/chats/export", response_class=Response)
 def export_chats(selection: ChatExportIn, db_path: DatabasePath) -> Response:
+    """Download one WhatsApp chat as a ZIP archive.
+
+    Pass one ID from GET /whatsapp/chats in chat_ids. The ZIP contains JSONL
+    messages with available reactions and locally accessible media files.
+    """
     with ExitStack() as cleanup:
         try:
             archive = cleanup.enter_context(TemporaryFile())

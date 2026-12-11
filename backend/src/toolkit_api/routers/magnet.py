@@ -181,12 +181,21 @@ def _scrape(
 
 @router.get("/config", response_model=MagnetConfigOut)
 def get_config() -> MagnetConfigOut:
+    """Read the magnet scraper's source website and last watched video.
+
+    Automatic scraping uses these shared backend settings.
+    """
     with _config_lock:
         return _read_config()
 
 
 @router.put("/config", response_model=MagnetConfigOut)
 def update_config(req: MagnetConfigIn) -> MagnetConfigOut:
+    """Save the magnet scraper's source website and last watched video.
+
+    Supply both URLs. An empty string clears that setting. Changes take
+    effect immediately and persist in backend/.env.
+    """
     global _config_revision
     website = _validate_url(req.website_url, "Source website").rstrip("/")
     cutoff = _validate_url(req.cutoff_video, "Last watched video URL")
@@ -198,6 +207,12 @@ def update_config(req: MagnetConfigIn) -> MagnetConfigOut:
 
 @router.post("/auto", response_model=JobStartedOut)
 def start_auto(req: AutoScrapeIn, state: StateDep) -> JobStartedOut:
+    """Find magnet links for videos newer than the saved cutoff.
+
+    Start at start_page on the saved website. Poll the returned job_id for
+    links, failures, and cutoff_found. The scraper advances the saved cutoff
+    after processing new videos, keeping failed fetches eligible for retry.
+    """
     start_page = req.start_page
 
     def worker(job: Job) -> dict | None:
@@ -260,6 +275,11 @@ def start_auto(req: AutoScrapeIn, state: StateDep) -> JobStartedOut:
 
 @router.post("/manual", response_model=JobStartedOut)
 def start_manual(req: ManualScrapeIn, state: StateDep) -> JobStartedOut:
+    """Fetch magnet links from a list of video page URLs.
+
+    Poll the returned job_id for unique links, failed URLs, and duplicate counts.
+    The saved automatic cutoff stays in place.
+    """
     if not req.urls:
         raise HTTPException(status_code=400, detail=WARN_NO_URLS)
     urls = list(req.urls)
@@ -273,6 +293,10 @@ def start_manual(req: ManualScrapeIn, state: StateDep) -> JobStartedOut:
 
 @router.post("/dedupe", response_model=DedupeOut)
 def dedupe(req: DedupeIn) -> DedupeOut:
+    """Remove exact duplicates from a list of magnet links.
+
+    Returns the unique links in first-seen order and their count.
+    """
     if not req.links:
         raise HTTPException(status_code=400, detail=WARN_NO_MAGNETS)
     unique = list(dict.fromkeys(req.links))

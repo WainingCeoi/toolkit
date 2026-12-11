@@ -26,6 +26,10 @@ class MarkdownHealthOut(BaseModel):
 
 @router.get("/health", response_model=MarkdownHealthOut)
 def health() -> MarkdownHealthOut:
+    """Check the backend's MinerU installation.
+
+    Reports whether the MinerU command and ONNX Runtime are available.
+    """
     # MinerU 4's base package includes ONNX CPU inference; Torch is optional.
     return MarkdownHealthOut(
         mineru=docmd.find_mineru() is not None,
@@ -43,6 +47,14 @@ def convert(
     ocr_mode: Annotated[Literal["auto", "txt", "ocr"], Form()] = "auto",
     image_analysis: Annotated[bool, Form()] = True,
 ) -> JobStartedOut:
+    """Convert uploaded documents and images to Markdown with MinerU.
+
+    Upload one or more PDF, PNG, JPEG, DOCX, PPTX, or XLSX files.
+    Office files always use Flash. PDF and image files use the selected tier
+    and may download models on first use.
+    Poll the returned job_id for per-file failures and result.artifact_id,
+    which downloads a ZIP of successful Markdown documents and their assets.
+    """
     if not files:
         raise HTTPException(
             status_code=400,

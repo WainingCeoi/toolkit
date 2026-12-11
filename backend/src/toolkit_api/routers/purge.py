@@ -35,6 +35,12 @@ class PurgeDeleteIn(BaseModel):
 
 @router.post("/scan", response_model=PurgeScanOut)
 def scan_folder(req: PurgeScanIn, scans: PurgeScansDep) -> PurgeScanOut:
+    """Preview files matching cache or junk patterns in a folder tree.
+
+    Use an absolute folder and separate extensions or globs with spaces or
+    commas. Review the returned paths, total bytes, errors, and rejected
+    catch-all patterns. The single-use scan_id expires after 30 minutes.
+    """
     src = Path(req.folder).expanduser()
     # Relative paths would resolve against the app's CWD.
     if not src.is_absolute():
@@ -63,10 +69,19 @@ def scan_folder(req: PurgeScanIn, scans: PurgeScansDep) -> PurgeScanOut:
     )
 
 
-@router.post("/delete", response_model=JobStartedOut)
+@router.post(
+    "/delete",
+    response_model=JobStartedOut,
+    openapi_extra={"x-toolkit-confirm": "Permanently delete every file in the scan."},
+)
 def delete_files(
     req: PurgeDeleteIn, jobs: JobsDep, scans: PurgeScansDep
 ) -> JobStartedOut:
+    """Permanently delete the files in a reviewed purge scan.
+
+    Pass the scan_id from POST /purge/scan. To change the list, scan again
+    with different patterns. Returns a job_id for deleted paths and failures.
+    """
     # Delete only file lists this server produced; never a client-supplied path.
     scan = scans.take(req.scan_id)
     if scan is None:

@@ -273,6 +273,12 @@ def _run_projects(
 
 @router.post("/scan", response_model=JobStartedOut)
 def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
+    """Scan a project tree for package updates and interpreter patches.
+
+    Supply an absolute folder. The scan previews uv updates and refreshes
+    npm and pnpm lockfiles. Review the job result, then pass its job_id as
+    scan_job_id to POST /deps/apply.
+    """
     manifests, err = depsync.find_manifests(req.folder)
     if err:
         raise HTTPException(status_code=400, detail=err)
@@ -331,8 +337,23 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
     return JobStartedOut(job_id=job.id)
 
 
-@router.post("/apply", response_model=ApplyOut)
+@router.post(
+    "/apply",
+    response_model=ApplyOut,
+    openapi_extra={
+        "x-toolkit-confirm": (
+            "Write manifests, lockfiles, and runtime pins, with optional Git commits."
+        )
+    },
+)
 def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
+    """Apply dependency and interpreter updates in a project tree.
+
+    Pass a completed scan_job_id for the same absolute folder, or omit it
+    to use that folder's latest available scan. By default, changes are
+    committed to Git. Set commit to false to skip commits, or set message
+    for a custom subject. Returns per-target results and commits directly.
+    """
     manifests, err = depsync.find_manifests(req.folder)
     if err:
         raise HTTPException(status_code=400, detail=err)

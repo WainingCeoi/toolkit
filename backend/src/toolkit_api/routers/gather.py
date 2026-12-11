@@ -23,8 +23,21 @@ class GatherStartIn(BaseModel):
     custom: str = ""
 
 
-@router.post("/start", response_model=JobStartedOut)
+@router.post(
+    "/start",
+    response_model=JobStartedOut,
+    openapi_extra={
+        "x-toolkit-confirm": "Move matching files from the source tree into the target."
+    },
+)
 def start_gather(req: GatherStartIn, jobs: JobsDep) -> JobStartedOut:
+    """Move matching files from nested folders into one target folder.
+
+    Use absolute paths and a target outside the source. Categories are Video,
+    Audio, Image, Document, Archive, and Subtitle. Separate custom extensions
+    or globs with spaces or commas. Name collisions get a numbered suffix.
+    Returns a job_id for the list of moves, failures, and scan errors.
+    """
     src_raw = Path(req.source).expanduser()
     tgt_raw = Path(req.target).expanduser()
     src, tgt = src_raw.resolve(), tgt_raw.resolve()
