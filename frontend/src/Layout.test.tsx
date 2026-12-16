@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import Layout from './Layout'
 import LanguageProvider from './LanguageProvider'
 import { JobsContext, type JobsContextValue } from './jobs'
@@ -33,17 +33,15 @@ const manifest = [{ name: 'Files & Tools', tools: [
 let locale: string
 beforeEach(() => {
   locale = 'zh-CN'
-  vi.spyOn(navigator, 'language', 'get').mockImplementation(() => locale)
+  Object.defineProperty(navigator, 'language', { configurable: true, get: () => locale })
   localStorage.clear()
   sessionStorage.clear()
-  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
-  Element.prototype.scrollIntoView = vi.fn()
-  vi.stubGlobal('fetch', vi.fn((url: string) => Promise.resolve(new Response(JSON.stringify(
-    url.endsWith('/health') ? { ok: true, ffmpeg: true, soffice: true } : manifest,
-  ), { headers: { 'Content-Type': 'application/json' } }))))
+  vi.spyOn(window as Window, 'fetch').mockImplementation(async url => Response.json(
+    String(url).endsWith('/health') ? { ok: true, ffmpeg: true, soffice: true } : manifest,
+  ))
 })
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 function mount() {
   const value: JobsContextValue = { jobs: {}, track: async () => null, dismiss: vi.fn() }

@@ -4,14 +4,12 @@ import babelParser from '@babel/eslint-parser'
 import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
 
-// @babel/eslint-parser, not typescript-eslint: TypeScript 7 has no compiler API for it to load.
 const tsLanguageOptions = (plugins) => ({
   ecmaVersion: 2023,
   sourceType: 'module',
   globals: { ...globals.browser },
   parser: babelParser,
   parserOptions: {
-    // No babel config exists; Vite compiles via esbuild.
     requireConfigFile: false,
     babelOptions: { babelrc: false, configFile: false, parserOpts: { plugins } },
   },
@@ -20,7 +18,7 @@ const tsLanguageOptions = (plugins) => ({
 const tsRules = {
   ...reactHooks.configs.recommended.rules,
   'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
-  // Off because tsc covers them: Babel has no type info, so both misfire on type-only names.
+  // Off because Bun checks them: Babel has no type info, so both misfire on type-only names.
   'no-unused-vars': 'off',
   'no-undef': 'off',
 }
@@ -35,7 +33,7 @@ export default [
     languageOptions: { globals: { ...globals.node } },
   },
   {
-    files: ['src/**/*.ts'],
+    files: ['src/**/*.ts', 'scripts/*.ts'],
     languageOptions: tsLanguageOptions(['typescript']), // no jsx: in .ts, <T>expr is a cast
     plugins: tsPlugins,
     rules: tsRules,
@@ -45,20 +43,5 @@ export default [
     languageOptions: tsLanguageOptions(['typescript', 'jsx']),
     plugins: tsPlugins,
     rules: tsRules,
-  },
-  {
-    files: ['src/**/*.test.{ts,tsx}'],
-    languageOptions: {
-      globals: {
-        ...globals.browser,
-        describe: 'readonly',
-        it: 'readonly',
-        test: 'readonly',
-        expect: 'readonly',
-        vi: 'readonly',
-        beforeEach: 'readonly',
-        afterEach: 'readonly',
-      },
-    },
   },
 ]

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'bun:test'
 import { JobsContext, type JobsContextValue } from '../jobs'
 import MagnetScraper from './MagnetScraper'
 
@@ -62,16 +62,15 @@ function openSettings() {
 
 afterEach(() => {
   cleanup()
-  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 it('refreshes an advanced cutoff after a run without replacing unsaved settings', async () => {
   const advancedConfig = { ...savedConfig, cutoff_video: 'https://videos.example/watch/latest' }
   const refresh = deferredResponse()
-  const fetchMock = vi.fn()
+  const fetchMock = vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(response(savedConfig))
     .mockReturnValueOnce(refresh.promise)
-  vi.stubGlobal('fetch', fetchMock)
   const view = render(page())
   await waitFor(() => expect(autoButton().disabled).toBe(false))
   openSettings()

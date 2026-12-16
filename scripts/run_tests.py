@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -21,16 +20,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SUITES = ("backend", "frontend")
 PREPARE = "Run make dev to prepare dependencies, then retry make test."
 pending_signal = None
-
-# Each Vitest worker loads jsdom and the frontend modules. Leave memory for the
-# host and Vitest's main process, and use a small default pool for this suite.
-VITEST_CAPACITY = """
-const os = require('node:os');
-const mib = 1024 ** 2;
-const available = Math.min(os.totalmem(), process.availableMemory());
-const memoryWorkers = Math.max(0, Math.floor((available / mib - 512) / 256));
-console.log(Math.min(os.availableParallelism(), memoryWorkers));
-"""
 
 
 class TestInterruptedError(Exception):
@@ -69,11 +58,11 @@ class RunningStep:
                 start_new_session=True,
             )
 
-    def finish(self, capture=False):
+    def finish(self):
         status = self.process.returncode
         output = ""
         with self.log.open("a+b", buffering=0) as stream:
-            if capture or status:
+            if status:
                 stream.seek(max(self.output_start, self.log.stat().st_size - 4096))
                 output = stream.read().decode(errors="replace").strip()
             stream.write(f"\nExit status: {status}\n".encode())
@@ -81,10 +70,10 @@ class RunningStep:
             if output:
                 print(output, flush=True)
             print(f"  {self.label} failed (exit {status}).", flush=True)
-        return status, output
+        return status
 
 
-def run_step(label, command, cwd, env, log, capture=False):
+def run_step(label, command, cwd, env, log):
     step = RunningStep(label, command, cwd, env, log)
     try:
         while step.process.poll() is None:
@@ -93,7 +82,7 @@ def run_step(label, command, cwd, env, log, capture=False):
     finally:
         stop_groups([step.process])
     check_interrupted()
-    return step.finish(capture)
+    return step.finish()
 
 
 @dataclass
@@ -136,7 +125,7 @@ def prepare_backend(work, env, log):
         raise ValueError(f"Backend tools or dependencies are missing. {PREPARE}")
 
     env = dict(env, UV_PROJECT_ENVIRONMENT=str(venv))
-    status, _ = run_step(
+    status = run_step(
         "Check locked Python dependencies",
         [
             uv,
@@ -194,36 +183,23 @@ def prepare_backend(work, env, log):
     return SuiteChecks(source, env, ("Pytest", test), checks)
 
 
-def check_frontend_lock(project):
-    manifest = json.loads((project / "package.json").read_text())
-    modules = project / "node_modules"
-    locked = (project / "pnpm-lock.yaml").read_bytes()
-    installed = (modules / ".pnpm" / "lock.yaml").read_bytes()
-    if locked != installed:
-        raise ValueError(f"Frontend dependencies differ from pnpm-lock.yaml. {PREPARE}")
-
-    dependencies = {*manifest["dependencies"], *manifest["devDependencies"]}
-    for name in sorted(dependencies):
-        if not (modules / name / "package.json").is_file():
-            raise ValueError(f"Frontend dependency {name} is missing. {PREPARE}")
-
-
 def prepare_frontend(work, env, log, workers):
     project = ROOT / "frontend"
-    node = shutil.which("node")
-    if not node:
+    bun = shutil.which("bun")
+    expected = (project / ".bun-version").read_text().strip()
+    if (
+        not bun
+        or subprocess.run(
+            [bun, "--version"], check=False, env=env, capture_output=True, text=True
+        ).stdout.strip()
+        != expected
+    ):
         raise ValueError(
-            "Node.js is required on PATH for frontend checks. "
-            "See docs/getting-started.md for setup."
+            f"Bun {expected} is required on PATH. See docs/getting-started.md."
         )
-    pnpm = shutil.which("pnpm")
     modules = project / "node_modules"
-    try:
-        check_frontend_lock(project)
-    except (OSError, KeyError, json.JSONDecodeError) as exc:
-        raise ValueError(f"Cannot read frontend dependency state. {PREPARE}") from exc
-    if not pnpm or not (modules / ".bin" / "vitest").is_file():
-        raise ValueError(f"Frontend tools or dependencies are missing. {PREPARE}")
+    if not modules.is_dir() or modules.is_symlink():
+        raise ValueError(f"Frontend dependencies are missing. {PREPARE}")
 
     source = work / "frontend"
     shutil.copytree(
@@ -232,102 +208,39 @@ def prepare_frontend(work, env, log, workers):
         ignore=shutil.ignore_patterns(
             "node_modules",
             "dist",
-            "dist-ssr",
             "coverage",
-            ".pnpm-store",
             ".env*",
             ".npmrc",
-            ".pnpmfile.*",
             "*.tsbuildinfo",
             "*.log",
             ".DS_Store",
         ),
     )
-    # The copied project uses the prepared modules without reinstalling them.
-    env = dict(
-        env,
-        PNPM_CONFIG_OFFLINE="true",
-        PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN="false",
-    )
-    status, _ = run_step(
-        "Check locked frontend dependencies and Node engine",
-        [
-            pnpm,
-            "install",
-            "--frozen-lockfile",
-            "--lockfile-only",
-            "--offline",
-            "--ignore-scripts",
-        ],
+    # Bun verifies the prepared packages offline and builds private tool links.
+    (source / "node_modules").mkdir()
+    for entry in modules.iterdir():
+        if not entry.name.startswith("."):
+            (source / "node_modules" / entry.name).symlink_to(entry)
+    status = run_step(
+        "Check locked frontend dependencies",
+        [bun, "ci", "--offline"],
         source,
-        # The real install checks registry policies. This pass only validates
-        # the copied lockfile and manifest in an empty, offline environment.
-        dict(env, PNPM_CONFIG_TRUST_LOCKFILE="true"),
+        env,
         log,
     )
     if status:
         raise ValueError(PREPARE)
 
-    (source / "node_modules").symlink_to(modules, target_is_directory=True)
-    status, output = run_step(
-        "Check available Vitest workers",
-        [node, "-e", VITEST_CAPACITY],
-        source,
-        env,
-        log,
-        capture=True,
-    )
-    if status:
-        raise ValueError(PREPARE)
-    max_workers = int(output.rpartition("\n")[2])
-    if not max_workers:
-        raise ValueError(
-            "Insufficient memory for one Vitest worker and the host reserve."
-        )
-    worker_count = min(4, max_workers) if workers == "auto" else max(1, int(workers))
-    if worker_count > max_workers:
-        raise ValueError(
-            f"TEST_WORKERS={workers} exceeds the available "
-            f"Vitest limit of {max_workers}."
-        )
-    print(f"  Vitest worker limit is {worker_count}.", flush=True)
-    env["TOOLKIT_VITEST_PROGRESS"] = str(log.with_suffix(".jsonl"))
-    vitest = [
-        pnpm,
-        "run",
-        "test",
-        "--maxWorkers",
-        str(worker_count),
-        "--no-cache",
-        "--no-fs-module-cache",
-        "--configLoader",
-        "native",
-        "--reporter",
-        "default",
-        "--reporter",
-        "./scripts/vitest-progress.mjs",
-    ]
-    if worker_count == 1:
-        vitest.extend(["--no-file-parallelism", "--maxConcurrency", "1"])
-
+    test = [bun, "run", "test"]
+    if workers == "auto":
+        test.append("--parallel")
+    elif int(workers) > 1:
+        test.append(f"--parallel={workers}")
     checks = (
-        ("TypeScript", [pnpm, "run", "typecheck"]),
-        ("ESLint", [pnpm, "run", "lint"]),
-        (
-            "Vite build",
-            [
-                pnpm,
-                "run",
-                "build",
-                "--configLoader",
-                "native",
-                "--outDir",
-                work / "build",
-                "--emptyOutDir",
-            ],
-        ),
+        ("ESLint", [bun, "run", "lint"]),
+        ("TypeScript and Bun build", [bun, "run", "build"]),
     )
-    return SuiteChecks(source, env, ("Vitest", vitest), checks)
+    return SuiteChecks(source, env, ("Bun test", test), checks)
 
 
 def record_error(log, error):
@@ -342,7 +255,14 @@ def record_error(log, error):
 def run_test_suites(suites, reports):
     if not suites:
         return {}
-    display = ProgressDisplay(reports)
+    frontend = suites.get("frontend")
+    files = set()
+    if frontend:
+        files = {
+            str(path.relative_to(frontend.source))
+            for path in (frontend.source / "src").rglob("*.test.*")
+        }
+    display = ProgressDisplay(reports, files)
     running = {}
     errors = {}
     try:
@@ -372,7 +292,7 @@ def run_test_suites(suites, reports):
     results = dict.fromkeys(suites, False)
     for name, step in running.items():
         try:
-            results[name] = step.finish()[0] == 0
+            results[name] = step.finish() == 0
         except OSError as exc:
             errors[name] = exc
     for name, error in errors.items():
@@ -425,7 +345,7 @@ def main():
                 log = reports / f"{name}.log"
                 for label, command in suite_checks.checks:
                     try:
-                        status, _ = run_step(
+                        status = run_step(
                             label, command, suite_checks.source, suite_checks.env, log
                         )
                     except OSError as exc:

@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'bun:test'
 import type { ReactNode } from 'react'
 import { JobsContext, useToolJob, type AnyJob, type JobsContextValue } from './jobs'
 

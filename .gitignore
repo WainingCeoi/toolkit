@@ -21,10 +21,8 @@ __pycache__/
 
 # Frontend dependencies and build output
 node_modules/
-.pnpm-store/
 *.tsbuildinfo
 /frontend/dist/
-/frontend/dist-ssr/
 
 # Test coverage
 .coverage
@@ -33,7 +31,6 @@ node_modules/
 
 # Logs
 *.log
-pnpm-debug.log*
 
 # Editors and OS metadata
 .DS_Store

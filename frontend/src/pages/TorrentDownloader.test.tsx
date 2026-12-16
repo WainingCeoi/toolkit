@@ -1,20 +1,17 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'bun:test'
 import { ToolActiveContext } from '../toolHost'
 import TorrentDownloader from './TorrentDownloader'
 
-const apiMock = vi.hoisted(() => ({
+const apiMock = {
   torrentStatus: vi.fn(),
   torrentDevices: vi.fn(),
   torrentResolveMagnet: vi.fn(),
   torrentDiscard: vi.fn(),
   torrentDeviceSelect: vi.fn(),
-}))
+}
 
-vi.mock('../api', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../api')>()),
-  api: apiMock,
-}))
+vi.mock('../api', () => ({ api: apiMock }))
 
 afterEach(() => {
   cleanup()
@@ -26,7 +23,7 @@ describe('magnet resolution', () => {
   const INFOHASH = 'aaaabbbbccccddddeeeeffff0000111122223333'
 
   // Drain pending work without advancing the metadata polling interval.
-  const flush = () => act(async () => void (await vi.advanceTimersByTimeAsync(0)))
+  const flush = () => act(async () => void vi.advanceTimersByTime(0))
 
   beforeEach(() => {
     vi.useFakeTimers()

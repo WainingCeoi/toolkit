@@ -1,12 +1,11 @@
 {
-  // Vite strips types during build. Run pnpm run typecheck to check them.
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "jsx": "react-jsx",
-    "types": ["vite/client", "vitest/globals"],
+    "types": ["bun"],
 
     "strict": true,
     // Off: table pages index rows by key, and every access would need a guard.

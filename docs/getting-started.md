@@ -4,8 +4,7 @@ On a Mac with Apple silicon, install these prerequisites before the first run.
 
 - macOS Command Line Tools (`xcode-select --install`) for Git, Make, and `python3`.
 - [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs and manages Python for Toolkit.
-- Node.js on `PATH` (for example, `brew install node`). The supported range is `^22.22.2 || ^24.15.0 || >=26.0.0` in [frontend/package.json](../frontend/package.json).
-- [pnpm](https://pnpm.io/installation) 12.23+ within 12.x, available on `PATH` (for example, `brew install pnpm`).
+- [Bun](https://bun.sh/docs/installation) on `PATH`, matching [frontend/.bun-version](../frontend/.bun-version).
 
 uv manages Toolkit's Python runtime using the pin in
 [backend/.python-version](../backend/.python-version).
@@ -18,10 +17,10 @@ make dev
 
 The first start installs dependencies from the lockfiles and creates
 `backend/.env` from the example if needed. Later starts reuse installed
-dependencies when they match the lockfiles. The FastAPI backend and Vite
-frontend reload on source changes.
-After pulling the pnpm migration, `make dev` rebuilds the old frontend dependency
-directory on its first run.
+dependencies when they match the lockfiles. The FastAPI backend and Bun
+frontend reload on source changes. If an existing dependency tree links to
+another package manager's store, the launcher backs up the directory and
+prints its location before installing with Bun.
 
 Open the frontend address printed in Terminal, normally
 [http://127.0.0.1:5173](http://127.0.0.1:5173). The backend normally listens on
