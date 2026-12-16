@@ -22,6 +22,9 @@ Commit any resulting changes to `backend/uv.lock` with the project metadata.
 
 With the API running, preview a frontend build locally by running
 `bun run build` and then `bun run preview` from `frontend/`.
+After type checking, the build clears `frontend/dist/` and emits separate
+JavaScript files for the tools. Deploy the whole directory so each tool can
+load when you open it.
 Set `API_PORT` on the preview command if the API uses a port other than 8000.
 Use `bun run preview --port 5174` to preview alongside `make dev`.
 

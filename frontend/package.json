@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "bun scripts/serve.ts dev",
     "preview": "bun scripts/serve.ts preview",
-    "build": "bun run typecheck && bun build ./index.html --outdir dist --minify --production",
+    "build": "bun run typecheck && rm -rf ./dist && bun build ./index.html --outdir dist --splitting --minify --production",
     "typecheck": "bun check -p tsconfig.json && bun check -p tsconfig.tools.json",
     "lint": "bun ./node_modules/.bin/eslint .",
     "test": "bun test --isolate"
