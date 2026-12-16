@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api } from '../api'
+import { useI18n } from '../i18n'
 import { useToolJob } from '../jobs'
 import { fileProgress } from '../fileProgress'
 import FolderField from '../components/FolderField'
@@ -20,9 +21,6 @@ const FILE_TYPE_PRESETS: Record<string, string[]> = {
   Document: ['*.pdf', '*.docx', '*.doc', '*.txt', '*.epub', '*.pptx', '*.xlsx', '*.nfo'],
   Archive: ['*.zip', '*.rar', '*.7z', '*.tar', '*.gz', '*.bz2'],
 }
-const LABELS: Record<string, string> = {
-  Video: '视频', Audio: '音频', Image: '图片', Document: '文档', Archive: '压缩包', Subtitle: '字幕',
-}
 
 function normalizePattern(token: string): string | null {
   const t = token.trim()
@@ -32,6 +30,11 @@ function normalizePattern(token: string): string | null {
 }
 
 export default function FileGatherer() {
+  const { t, errorText } = useI18n()
+  const labels: Record<string, string> = {
+    Video: t('视频', 'Video'), Audio: t('音频', 'Audio'), Image: t('图片', 'Images'),
+    Document: t('文档', 'Documents'), Archive: t('压缩包', 'Archives'), Subtitle: t('字幕', 'Subtitles'),
+  }
   const [source, setSource] = useState('~/Desktop')
   const [target, setTarget] = useState('')
   const [selected, setSelected] = useState<string[]>(['Video'])
@@ -58,40 +61,41 @@ export default function FileGatherer() {
       <ToolHeader slug="file-gatherer" />
       <div className="file-workspace">
         {running && !snapshot ? (
-          <ProgressPanel status="running" title="正在提交归集任务" detail={source} />
+          <ProgressPanel status="running" title={t('正在提交归集任务', 'Starting file gathering')} detail={source} />
         ) : snapshot ? (
           <JobPanel
             snapshot={snapshot}
-            {...fileProgress(snapshot)}
-            stopHint="正在移动的文件可能会完成。已移动的文件留在目标目录，不会自动还原。"
-            actions={!running && <Button size="sm" onClick={newTask}>新建任务</Button>}
+            {...fileProgress(snapshot, t)}
+            stopHint={t('正在移动的文件可能会完成。已移动的文件留在目标目录，不会自动还原。',
+              'Moves in progress may finish. Files already moved will stay in the destination.')}
+            actions={!running && <Button size="sm" onClick={newTask}>{t('新建任务', 'New task')}</Button>}
           >
             {result && <>
-              <FileErrors title="移动失败" items={result.failed} />
-              <FileErrors title="未能扫描的位置" items={result.scan_errors} />
+              <FileErrors title={t('移动失败', 'Failed moves')} items={result.failed} />
+              <FileErrors title={t('未能扫描的位置', 'Locations that could not be scanned')} items={result.scan_errors} />
               {result.moved.length > 0 && (
-                <FileList title="已移动文件 · 原文件名" paths={result.moved} />
+                <FileList title={t('已移动文件 · 原文件名', 'Moved files · original names')} paths={result.moved} />
               )}
             </>}
             {task && (
-              <FileDetails title="归集设置" rows={[
-                ['来源目录', task.source],
-                ['移动到', task.target],
-                ['文件类型', [...(task.categories ?? []).map(name => LABELS[name]), task.custom].filter(Boolean).join('、')],
-                ['重名处理', '自动编号，不覆盖已有文件'],
+              <FileDetails title={t('归集设置', 'Task settings')} rows={[
+                [t('来源目录', 'Source folder'), task.source],
+                [t('移动到', 'Move to'), task.target],
+                [t('文件类型', 'File types'), [...(task.categories ?? []).map(name => labels[name]), task.custom].filter(Boolean).join(t('、', ', '))],
+                [t('重名处理', 'Duplicate names'), t('自动编号，不覆盖已有文件', 'Add a number to keep both files')],
               ]} />
             )}
           </JobPanel>
         ) : (
           <>
             <div className="file-pair">
-              <FolderField label="来源目录" value={source} onChange={setSource} startDir="~/Desktop" placeholder="~/Downloads" />
-              <FolderField label="移动到" value={target} onChange={setTarget} startDir="~/Desktop" placeholder="选择来源目录外的文件夹" />
+              <FolderField label={t('来源目录', 'Source folder')} value={source} onChange={setSource} startDir="~/Desktop" placeholder="~/Downloads" />
+              <FolderField label={t('移动到', 'Move to')} value={target} onChange={setTarget} startDir="~/Desktop" placeholder={t('选择来源目录外的文件夹', 'Choose a folder outside the source')} />
             </div>
             <div role="group" aria-labelledby="gather-cats">
-              <h2 id="gather-cats">文件类型</h2>
+              <h2 id="gather-cats">{t('文件类型', 'File types')}</h2>
               <div className="row file-checks">
-                {Object.entries(LABELS).map(([name, label]) => (
+                {Object.entries(labels).map(([name, label]) => (
                   <label className="check" key={name}>
                     <input
                       type="checkbox"
@@ -105,7 +109,7 @@ export default function FileGatherer() {
               </div>
             </div>
             <div className="field">
-              <label htmlFor="gather-custom">自定义扩展名或匹配规则（可选）</label>
+              <label htmlFor="gather-custom">{t('自定义扩展名或匹配规则（可选）', 'Custom extensions or patterns (optional)')}</label>
               <input
                 id="gather-custom"
                 className="control"
@@ -114,21 +118,22 @@ export default function FileGatherer() {
                 placeholder="srt, *.nfo, report*.pdf"
                 spellCheck={false}
               />
-              <p className="hint">用逗号或空格分隔，支持 * 和 ? 通配符。</p>
+              <p className="hint">{t('用逗号或空格分隔，支持 * 和 ? 通配符。', 'Separate entries with commas or spaces. Use * and ? as wildcards.')}</p>
             </div>
             {patterns.size ? (
               <details className="expander">
-                <summary>查看全部匹配规则 · {patterns.size} 条</summary>
+                <summary>{t(`查看全部匹配规则 · ${patterns.size} 条`, `All patterns · ${patterns.size}`)}</summary>
                 <div className="body"><CodeBox text={[...patterns].sort().join(', ')} /></div>
               </details>
-            ) : <p className="file-message">请至少选择一种文件类型或输入一条匹配规则。</p>}
-            <p className="file-message">将递归扫描子文件夹并直接移动匹配文件，重名文件自动编号。目标目录必须位于来源目录之外。</p>
+            ) : <p className="file-message">{t('请至少选择一种文件类型或输入一条匹配规则。', 'Select a file type or enter a pattern.')}</p>}
+            <p className="file-message">{t('将递归扫描子文件夹并直接移动匹配文件，重名文件自动编号。目标目录必须位于来源目录之外。',
+              'Toolkit scans all subfolders and moves matches immediately. Duplicate names get a number. Choose a destination outside the source folder.')}</p>
             <div className="row">
-              <Button variant="primary" loading={running} disabled={running || !ready} onClick={run}>扫描并移动</Button>
+              <Button variant="primary" loading={running} disabled={running || !ready} onClick={run}>{t('扫描并移动', 'Scan and move')}</Button>
             </div>
           </>
         )}
-        {error && <div className="note error" role="alert">{error}</div>}
+        {error && <div className="note error" role="alert">{errorText(error)}</div>}
       </div>
     </div>
   )

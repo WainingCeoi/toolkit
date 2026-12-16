@@ -3,7 +3,8 @@ import { NavLink, Link, useLocation, useNavigate } from 'react-router'
 import { api, retryingLoad } from './api'
 import { useJobs } from './jobs'
 import ErrorBoundary from './components/ErrorBoundary'
-import ThemeToggle from './components/ThemeToggle'
+import Preferences from './components/Preferences'
+import { useI18n } from './i18n'
 import Home, { TaskCenter, Library } from './Home'
 import { PAGES, isToolSlug, type ToolSlug } from './pages'
 import { enabledTools, TOOL_DETAILS, toolPath, type EnabledTool } from './tools'
@@ -19,12 +20,13 @@ import type { Category, Health } from './types/api'
 
 const TABS_KEY = 'toolkit.openTabs'
 const sections = [
-  ['/', '工作台', 'grid'],
-  ['/jobs', '任务中心', 'activity'],
-  ['/library', '工具库', 'package'],
+  ['/', ['工作台', 'Workspace'], 'grid'],
+  ['/jobs', ['任务中心', 'Task Center'], 'activity'],
+  ['/library', ['工具库', 'Tool Library'], 'package'],
 ] as const
 
 function ToolSearch({ tools }: { tools: EnabledTool[] }) {
+  const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const ref = useRef<HTMLInputElement>(null)
@@ -48,7 +50,7 @@ function ToolSearch({ tools }: { tools: EnabledTool[] }) {
       <Icon name="search" size={17} />
       <input
         ref={ref} value={query} type="search" autoComplete="off" spellCheck={false}
-        aria-label="搜索工具" placeholder="搜索工具"
+        aria-label={t('搜索工具', 'Search tools')} placeholder={t('搜索工具', 'Search tools')}
         onChange={e => { setQuery(e.target.value); setIndex(0) }}
         onKeyDown={e => {
           if (e.key === 'Escape') {
@@ -75,7 +77,7 @@ function ToolSearch({ tools }: { tools: EnabledTool[] }) {
               <Icon name={tool.icon} size={16} />{tool.title}
             </Link>
           ))}
-          {!matches.length && <span>没有匹配的工具</span>}
+          {!matches.length && <span>{t('没有匹配的工具', 'No matching tools')}</span>}
         </div>
       )}
     </div>
@@ -83,6 +85,7 @@ function ToolSearch({ tools }: { tools: EnabledTool[] }) {
 }
 
 function ServiceStatus() {
+  const { t } = useI18n()
   const [health, setHealth] = useState<Health | null>(null)
   useEffect(() => {
     const loader = retryingLoad(api.health, setHealth, () => setHealth(null))
@@ -94,11 +97,11 @@ function ServiceStatus() {
   }, [])
   return (
     <details className="service-status">
-      <summary><Icon name="monitor" size={15} />{health ? '本地服务' : '正在连接服务'}<Icon name="chevron" size={13} /></summary>
+      <summary><Icon name="monitor" size={16} />{health ? t('本地服务', 'Local services') : t('正在连接服务', 'Connecting…')}<Icon name="chevron" size={13} /></summary>
       {health && (['ffmpeg', 'soffice'] as const).map(key => (
         <div key={key}>
           {key === 'ffmpeg' ? 'FFmpeg' : 'LibreOffice'}
-          <span className={health[key] ? 'status-done' : 'status-waiting'}>{health[key] ? '可用' : '未安装'}</span>
+          <span className={health[key] ? 'status-done' : 'status-waiting'}>{health[key] ? t('可用', 'Available') : t('未安装', 'Not installed')}</span>
         </div>
       ))}
     </details>
@@ -106,13 +109,14 @@ function ServiceStatus() {
 }
 
 const ToolHost = memo(function ToolHost({ slug, active }: { slug: ToolSlug; active: boolean }) {
+  const { t } = useI18n()
   const Page = PAGES[slug]
   return (
     <div className="tool-host" hidden={!active}>
       <ToolActiveContext.Provider value={active}>
         <ToolSlugContext.Provider value={slug}>
           <ErrorBoundary>
-            <Suspense fallback={<div className="loading">正在载入工具…</div>}>
+            <Suspense fallback={<div className="loading">{t('正在载入工具…', 'Loading tool…')}</div>}>
               <Page />
             </Suspense>
           </ErrorBoundary>
@@ -123,16 +127,17 @@ const ToolHost = memo(function ToolHost({ slug, active }: { slug: ToolSlug; acti
 })
 
 export default function Layout() {
+  const { t } = useI18n()
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const [categories, setCategories] = useState<Category[]>([])
   const [toolsError, setToolsError] = useState(false)
   const [loaded, setLoaded] = useState(false)
-  const tools = useMemo(() => enabledTools(categories), [categories])
+  const tools = useMemo(() => enabledTools(categories, t), [categories, t])
   const { jobs, dismiss } = useJobs()
   const [busy, setBusy] = useState<Record<string, number>>({})
   const [activities, setActivities] = useState<Record<string, Activity>>({})
-  const tasks = useMemo(() => workspaceTasks(jobs, activities), [jobs, activities])
+  const tasks = useMemo(() => workspaceTasks(jobs, activities, t), [jobs, activities, t])
   const count = tasks.filter(activeTask).length
 
   // A page can have a local request and a tracked job in flight at once.
@@ -203,51 +208,53 @@ export default function Layout() {
 
   return (
     <div className="frame">
-      <a className="skip-link" href="#workspace-content" onClick={e => { e.preventDefault(); main.current?.focus() }}>跳到主要内容</a>
+      <a className="skip-link" href="#workspace-content" onClick={e => { e.preventDefault(); main.current?.focus() }}>{t('跳到主要内容', 'Skip to main content')}</a>
       <aside className="rail">
         <Link to="/" className="brand"><Icon name="toolkit" size={24} />Toolkit</Link>
-        <nav className="navigation" aria-label="主导航">
+        <nav className="navigation" aria-label={t('主导航', 'Main navigation')}>
           {sections.map(([path, text, icon]) => (
             <NavLink key={path} to={path} end>
-              <Icon name={icon} size={18} />{text}
+              <Icon name={icon} size={18} />{t(text[0], text[1])}
               {path === '/jobs' && count > 0 && <small>{count}</small>}
             </NavLink>
           ))}
         </nav>
-        <div className="open-label">已打开</div>
-        <nav className="open-tools" aria-label="已打开的工具" ref={sidebar}>
+        <div className="open-label">{t('已打开', 'Open tools')}</div>
+        <nav className="open-tools" aria-label={t('已打开的工具', 'Open tools')} ref={sidebar}>
           {tabs.map(slug => {
             const tool = TOOL_DETAILS[slug]
+            const name = t(...tool.title)
             const locked = busy[slug] > 0 || tasks.some(t => t.slug === slug && t.status === 'running')
             return (
               <div key={slug} className={'open-tool' + (activeSlug === slug ? ' current' : '')}>
-                <NavLink to={toolPath(slug)} aria-label={tool.title}>
+                <NavLink to={toolPath(slug)} aria-label={name} title={name}>
                   <Icon name={tool.icon} size={16} />
-                  <span>{slug === 'doc-to-markdown' ? '转 Markdown' : tool.title}</span>
+                  <span>{tool.shortTitle ? t(...tool.shortTitle) : name}</span>
                 </NavLink>
                 <button type="button" disabled={locked} onClick={() => close(slug)}
-                  title={locked ? '任务进行中，暂时无法关闭' : '关闭工具'} aria-label={'关闭' + tool.title}>
+                  title={locked ? t('任务进行中，暂时无法关闭', 'This tool is still running') : t('关闭工具', 'Close tool')}
+                  aria-label={t('关闭', 'Close ') + name}>
                   <Icon name="close" size={13} />
                 </button>
               </div>
             )
           })}
-          {!tabs.length && <span className="open-empty">从工具库打开工具</span>}
+          {!tabs.length && <span className="open-empty">{t('从工具库打开工具', 'Open a tool from the library')}</span>}
         </nav>
         <ServiceStatus />
-        <ThemeToggle />
+        <Preferences />
       </aside>
       <main id="workspace-content" tabIndex={-1} ref={main} onScroll={e => scrolls.current.set(pathname, e.currentTarget.scrollTop)}>
         <div className="workspace">
           <ToolSearch tools={tools} />
-          {toolsError && <p className="service-error" role="alert">服务连接失败，正在重试…</p>}
+          {toolsError && <p className="service-error" role="alert">{t('服务连接失败，正在重试…', 'Service unavailable. Retrying…')}</p>}
           {pathname === '/' && <Home tools={tools} tasks={tasks} />}
           {pathname === '/library' && <Library tools={tools} />}
           {pathname === '/jobs' && <TaskCenter tasks={tasks} />}
           {!activeSlug && !sections.some(([path]) => path === pathname) && (
-            <p className="loading">找不到页面，<Link to="/">返回工作台</Link></p>
+            <p className="loading">{t('找不到页面，', 'Page not found. ')}<Link to="/">{t('返回工作台', 'Back to workspace')}</Link></p>
           )}
-          {!loaded && !toolsError && !activeSlug && pathname !== '/jobs' && <p role="status">正在载入工具…</p>}
+          {!loaded && !toolsError && !activeSlug && pathname !== '/jobs' && <p role="status">{t('正在载入工具…', 'Loading tools…')}</p>}
           <ToolBackContext.Provider value={goBack}>
             <ToolBusyContext.Provider value={setToolBusy}>
               <ToolActivityContext.Provider value={publish}>

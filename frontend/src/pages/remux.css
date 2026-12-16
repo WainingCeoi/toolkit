@@ -1,6 +1,7 @@
 .rx-form, .rx-source, .rx-output-row, .rx-options, .rx-field, .rx-choices { display: grid; gap: 18px; min-width: 0; }
 .rx-form fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .rx-form .field, .rx-form .row .hint { margin: 0; }
+.rx-form .row .hint { flex: 1 1 260px; }
 .rx-source { grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 10px; }
 .rx-source .btn, .rx-output-row .btn { min-height: 40px; }
 .rx-output-row { grid-template-columns: minmax(0,1fr) 155px; }
@@ -18,7 +19,7 @@
 .rx-output strong { min-width: 0; font-weight: 500; }
 .rx-settings { margin-top: 10px; border-top: 1px solid var(--edge); padding-top: 10px; line-height: 1.9; }
 .rx-entry + .rx-entry { border-top: 1px solid var(--edge); }
-.rx-line { display: grid; grid-template-columns: minmax(0,1.15fr) minmax(0,1fr) 90px 17px; gap: 16px; align-items: center; width: 100%; text-align: left; padding: 13px 5px; border-radius: 6px; font-size: 13px; }
+.rx-line { display: grid; grid-template-columns: minmax(0,1.15fr) minmax(0,1fr) 106px 17px; gap: 16px; align-items: center; width: 100%; text-align: left; padding: 13px 5px; border-radius: 6px; font-size: 13px; }
 .rx-line:hover, .rx-choices .check:hover { background: var(--panel-2); }
 .rx-line > svg { color: var(--muted); }
 .rx-line[aria-expanded=true] > svg { transform: rotate(90deg); }

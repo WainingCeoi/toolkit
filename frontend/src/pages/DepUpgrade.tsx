@@ -1,8 +1,9 @@
 import { useState, type CSSProperties } from 'react'
 import { ApiError, api } from '../api'
+import { counted, useI18n, type Translate } from '../i18n'
 import { useToolJob } from '../jobs'
 import { useToolActivity, useToolBusy } from '../toolHost'
-import { DEP_STEPS, fileProgress } from '../fileProgress'
+import { depSteps, fileProgress } from '../fileProgress'
 import FolderField from '../components/FolderField'
 import JobPanel from '../components/JobPanel'
 import ProgressPanel from '../components/ProgressPanel'
@@ -27,14 +28,15 @@ const badge: CSSProperties = {
 }
 
 function BumpTable({ bumps, compact = false }: { bumps: Bump[]; compact?: boolean }) {
+  const { t } = useI18n()
   return (
     <div style={{ overflowX: 'auto' }}>
       <table className="table">
         <thead>
           <tr>
-            <th scope="col">依赖或解释器</th>
-            <th scope="col">版本变化</th>
-            {!compact && <th scope="col">所在分组</th>}
+            <th scope="col">{t('依赖或解释器', 'Dependency or runtime')}</th>
+            <th scope="col">{t('版本变化', 'Version change')}</th>
+            {!compact && <th scope="col">{t('所在分组', 'Group')}</th>}
           </tr>
         </thead>
         <tbody>
@@ -44,7 +46,7 @@ function BumpTable({ bumps, compact = false }: { bumps: Bump[]; compact?: boolea
                 {b.name}
                 {b.major && (
                   <span style={{ color: 'var(--red-text)', fontWeight: 700, marginLeft: 6 }}>
-                    主版本
+                    {t('主版本', 'Major')}
                   </span>
                 )}
                 {compact && <small className="dep-apply-section">{b.table}</small>}
@@ -88,6 +90,7 @@ function groupProjects(root: string, targets: (ScanTarget & { written?: number }
 }
 
 function CurrentTargets({ targets, showStatus }: { targets: ScanTarget[]; showStatus: boolean }) {
+  const { t } = useI18n()
   const directories = new Map<string, { name: string; kind: string }[]>()
   for (const target of targets) {
     const relative = target.project_rel ?? target.rel
@@ -101,11 +104,11 @@ function CurrentTargets({ targets, showStatus }: { targets: ScanTarget[]; showSt
 
   return (
     <div className="dep-current-targets">
-      {showStatus && <strong>已是最新</strong>}
+      {showStatus && <strong>{t('已是最新', 'Up to date')}</strong>}
       <ul role="list">
         {[...directories].map(([directory, files]) => (
           <li key={directory}>
-            <strong>{directory || '根目录'}</strong>
+            <strong>{directory || t('根目录', 'Root')}</strong>
             {files.map(({ name, kind }) => (
               <span key={name}>{name} <small>{kind}</small></span>
             ))}
@@ -117,16 +120,19 @@ function CurrentTargets({ targets, showStatus }: { targets: ScanTarget[]; showSt
 }
 
 function ProjectResult({ project, applied = false }: { project: ProjectScan; applied?: boolean }) {
+  const { t, errorText } = useI18n()
   const files = project.details.length + project.current.length
   return (
     <details className="expander dep-project" open={project.details.length > 0}>
       <summary>
         <strong className="dep-project-name" title={project.root}>{project.name}</strong>
         <span className="dep-project-counts">
-          <span>{files} 份清单</span>
-          {project.updates > 0 && <span>{applied ? '已应用' : '待更新'} {project.updates} 项</span>}
-          {project.errors > 0 && <span className="dep-project-errors">{project.errors} 处异常</span>}
-          {project.details.length === 0 && <span className="dep-project-current">已是最新</span>}
+          <span>{t(`${files} 份清单`, counted(files, 'manifest'))}</span>
+          {project.updates > 0 && <span>{applied
+            ? t(`已应用 ${project.updates} 项`, `${project.updates} applied`)
+            : t(`待更新 ${project.updates} 项`, counted(project.updates, 'update'))}</span>}
+          {project.errors > 0 && <span className="dep-project-errors">{t(`${project.errors} 处异常`, counted(project.errors, 'error'))}</span>}
+          {project.details.length === 0 && <span className="dep-project-current">{t('已是最新', 'Up to date')}</span>}
         </span>
       </summary>
       <div className="body">
@@ -134,7 +140,7 @@ function ProjectResult({ project, applied = false }: { project: ProjectScan; app
           <div className="dep-project-target" key={target.rel}>
             <strong style={change}>{target.project_rel ?? target.rel}</strong>
             <span style={badge}>{target.kind}</span>
-            {target.error && <div className="note error">{target.error}</div>}
+            {target.error && <div className="note error">{errorText(target.error)}</div>}
             {!target.error && target.bumps.length > 0 && <BumpTable bumps={target.bumps} compact={applied} />}
           </div>
         ))}
@@ -148,6 +154,7 @@ function ProjectResult({ project, applied = false }: { project: ProjectScan; app
 
 
 function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanResult }) {
+  const { t, errorText } = useI18n()
   const scannedFiles = new Map(scan.targets.map(target => [target.rel, target]))
   const applied = result.results.flatMap(target => {
     if (target.written <= 0 || target.error) return []
@@ -159,13 +166,13 @@ function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanRe
     <>
       {attention.length > 0 && (
         <details className="expander dep-apply-attention" open>
-          <summary>需要处理 · {attention.length} 份清单</summary>
+          <summary>{t(`需要处理 · ${attention.length} 份清单`, `Needs attention · ${counted(attention.length, 'manifest')}`)}</summary>
           <div className="body">
             <ul className="dep-apply-items" role="list">
               {attention.map(target => (
                 <li key={target.rel}>
                   <strong>{target.rel}</strong>
-                  <p className="dep-apply-error">{target.error}</p>
+                  <p className="dep-apply-error">{target.error && errorText(target.error)}</p>
                 </li>
               ))}
             </ul>
@@ -174,13 +181,13 @@ function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanRe
       )}
       {result.commits.length > 0 && (
         <details className="expander" open>
-          <summary>Git 提交 · {result.commits.length} 条</summary>
+          <summary>{t(`Git 提交 · ${result.commits.length} 条`, `Git commits · ${result.commits.length}`)}</summary>
           <div className="body">
             <ul className="dep-apply-items" role="list">
               {result.commits.map((commit, index) => (
                 <li key={`${commit.sha}:${index}`}>
                   {commit.sha && <strong><code>{commit.sha}</code></strong>}
-                  <p>{commit.files.join('、')}</p>
+                  <p>{commit.files.join(t('、', ', '))}</p>
                 </li>
               ))}
             </ul>
@@ -194,18 +201,21 @@ function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanRe
   )
 }
 
-function applySummary(result: DepApplyResult) {
+function applySummary(result: DepApplyResult, t: Translate) {
   const errors = result.results.filter(target => target.error)
   const rolledBack = errors.some(target => target.error?.endsWith('(rolled back)'))
   const status = errors.length ? result.written_total ? 'partial' : 'failed' : 'done'
-  const title = `已应用 ${result.written_total} 项更新` + (errors.length ? `，${errors.length} 份清单异常` : '')
-  const detail = rolledBack ? 'Git 提交失败，已提交的内容保留，未提交的改动已回滚。'
-    : result.commits.length ? `已生成 ${result.commits.length} 条 Git 提交。`
-    : result.written_total ? '更改已写入工作区，未创建 Git 提交。' : '请检查本次处理结果。'
+  const title = t(`已应用 ${result.written_total} 项更新`, `Applied ${counted(result.written_total, 'update')}`)
+    + (errors.length ? t(`，${errors.length} 份清单异常`, ` · errors in ${counted(errors.length, 'manifest')}`) : '')
+  const detail = rolledBack ? t('Git 提交失败，已提交的内容保留，未提交的改动已回滚。', 'Git commit failed. Existing commits remain. Uncommitted changes were rolled back.')
+    : result.commits.length ? t(`已生成 ${result.commits.length} 条 Git 提交。`, `Created ${counted(result.commits.length, 'Git commit')}.`)
+    : result.written_total ? t('更改已写入工作区，未创建 Git 提交。', 'Changes saved to the working tree without a Git commit.')
+    : t('请检查本次处理结果。', 'Review the results below.')
   return { status, title, detail } as const
 }
 
 export default function DepUpgrade() {
+  const { t, errorText } = useI18n()
   const [commitAfter, setCommitAfter] = useState(true)
   const [commitMessage, setCommitMessage] = useState(DEFAULT_COMMIT_MESSAGE)
   const [applying, setApplying] = useState(false)
@@ -217,11 +227,11 @@ export default function DepUpgrade() {
   const scan = appliedScan?.scan ?? (snapshot?.state === 'done' ? snapshot.result : null)
   const folder = typedFolder ?? scan?.root ?? ''
   const applied = appliedScan?.result
-  const summary = applied && applySummary(applied)
+  const summary = applied && applySummary(applied, t)
   const stale = applyError?.stale || (!applied && scan && folder !== scan.root
     && !(submitted?.id === snapshot?.id && folder === submitted?.folder))
   const canApply = Boolean(scan?.total_bumps && !stale && !running && !applying && !applied)
-  const title = applying ? '正在应用更新' : summary?.title ?? (stale ? '需要重新扫描' : '应用失败')
+  const title = applying ? t('正在应用更新', 'Applying updates') : summary?.title ?? (stale ? t('需要重新扫描', 'Scan again') : t('应用失败', 'Could not apply updates'))
   useToolBusy(applying)
   useToolActivity(applying ? 'running' : summary?.status ?? (applyError || stale ? 'failed' : null), title, folder)
 
@@ -260,11 +270,11 @@ export default function DepUpgrade() {
     <div>
       <label className="check">
         <input type="checkbox" checked={commitAfter} onChange={e => setCommitAfter(e.target.checked)} />
-        应用后自动提交 Git 变更
+        {t('应用后自动提交 Git 变更', 'Commit changes to Git after applying updates')}
       </label>
       {commitAfter && (
         <div className="field">
-          <label htmlFor="dep-commit-message">提交信息</label>
+          <label htmlFor="dep-commit-message">{t('提交信息', 'Commit message')}</label>
           <input
             id="dep-commit-message"
             className="control"
@@ -273,24 +283,25 @@ export default function DepUpgrade() {
             placeholder={DEFAULT_COMMIT_MESSAGE}
             spellCheck={false}
           />
-          <p className="hint">每个仓库各自提交。留空将采用默认提交信息。</p>
+          <p className="hint">{t('每个仓库各自提交。留空将采用默认提交信息。', 'Toolkit commits each repository separately. Leave blank to use the default message.')}</p>
         </div>
       )}
     </div>
   )
-  const restart = <Button size="sm" onClick={reset}>{scan && !applied ? '返回设置' : '新建任务'}</Button>
+  const restart = <Button size="sm" onClick={reset}>{scan && !applied ? t('返回设置', 'Back to settings') : t('新建任务', 'New task')}</Button>
 
   return (
     <div>
       <ToolHeader slug="dep-upgrade" />
       <div className="file-workspace">
         {running && !snapshot ? (
-          <ProgressPanel status="running" title="正在查找项目清单" steps={DEP_STEPS} step={0} detail={folder} />
+          <ProgressPanel status="running" title={t('正在查找项目清单', 'Looking for project manifests')} steps={depSteps(t)} step={0} detail={folder} />
         ) : applying ? (
           <ProgressPanel
             status="running" title={title}
-            detail={commitAfter ? '写入变更并逐仓库提交，请保持窗口开启。' : '正在写入全部变更，不会自动提交。'}
-            steps={DEP_STEPS} step={2}
+            detail={commitAfter ? t('写入变更并逐仓库提交，请保持窗口开启。', 'Writing changes and committing each repository. Keep this window open.')
+              : t('正在写入全部变更，不会自动提交。', 'Writing all changes without committing.')}
+            steps={depSteps(t)} step={2}
           />
         ) : applied && scan && summary ? (
           <>
@@ -301,44 +312,46 @@ export default function DepUpgrade() {
           <>
             <JobPanel
               snapshot={snapshot}
-              {...fileProgress(snapshot)}
-              stopHint="停止后不会返回部分结果。已刷新的 pnpm 锁文件可能保留。"
+              {...fileProgress(snapshot, t)}
+              stopHint={t('停止后不会返回部分结果。已刷新的 pnpm 锁文件可能保留。', 'Stopping discards partial results. Changes to pnpm lockfiles may remain.')}
               actions={!running && restart}
             />
             {stale ? (
-              <div className="note warn">扫描结果已过期或目录已更改，请返回设置重新扫描。</div>
+              <div className="note warn">{t('扫描结果已过期或目录已更改，请返回设置重新扫描。', 'The scan expired or the folder changed. Go back to settings and scan again.')}</div>
             ) : scan && (
               <>
-                <p className="file-message">项目目录 · {scan.root}</p>
+                <p className="file-message">{t('项目目录', 'Project folder')} · {scan.root}</p>
                 <div>
                   {groupProjects(scan.root, scan.targets).map(project => (
                     <ProjectResult key={project.root} project={project} />
                   ))}
                 </div>
                 {scan.total_bumps > 0 && <>
-                  <p className="file-message">请确认主版本更新的兼容性。更新 Python 版本后，需要用版本管理器安装对应版本。</p>
+                  <p className="file-message">{t('请确认主版本更新的兼容性。更新 Python 版本后，需要用版本管理器安装对应版本。',
+                    'Check major updates for compatibility. If the Python version changes, install that version with your version manager.')}</p>
                   {options}
                   <div className="row">
                     <Button variant="primary" onClick={runApply} disabled={!canApply}>
-                      应用 {scan.total_bumps} 项更新{commitAfter && '并提交'}
+                      {t(`应用 ${scan.total_bumps} 项更新`, `Apply ${counted(scan.total_bumps, 'update')}`)}{commitAfter && t('并提交', ' and commit')}
                     </Button>
                   </div>
                 </>}
               </>
             )}
-            {applyError && <div className="note error" role="alert">{applyError.message}</div>}
+            {applyError && <div className="note error" role="alert">{errorText(applyError.message)}</div>}
           </>
         ) : (
           <>
-            <FolderField label="项目目录" value={folder} onChange={setTypedFolder} placeholder="~/Projects" startDir={folder} />
-            <p className="file-message">扫描 uv、pnpm 和 .python-version 中的精确版本。扫描会刷新 pnpm 锁文件，uv 锁文件仅在应用更新时写入。</p>
+            <FolderField label={t('项目目录', 'Project folder')} value={folder} onChange={setTypedFolder} placeholder="~/Projects" startDir={folder} />
+            <p className="file-message">{t('扫描 uv、pnpm 和 .python-version 中的精确版本。扫描会刷新 pnpm 锁文件，uv 锁文件仅在应用更新时写入。',
+              'Check pinned versions in uv, pnpm and .python-version. Scanning refreshes pnpm lockfiles. Toolkit writes uv lockfiles only when you apply updates.')}</p>
             {options}
             <div className="row">
-              <Button variant="primary" onClick={runScan} loading={running} disabled={!folder.trim() || running}>扫描依赖</Button>
+              <Button variant="primary" onClick={runScan} loading={running} disabled={!folder.trim() || running}>{t('扫描依赖', 'Scan dependencies')}</Button>
             </div>
           </>
         )}
-        {error && <div className="note error" role="alert">{error}</div>}
+        {error && <div className="note error" role="alert">{errorText(error)}</div>}
       </div>
     </div>
   )

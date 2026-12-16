@@ -1,7 +1,7 @@
+import { counted, type Translate } from './i18n'
 import type { ProgressStatus } from './components/ProgressPanel'
 import type { DocConvertResult, Job, JobItemState } from './types/api'
 
-const pdfSteps = ['清理修订和批注', '批量转换', '打包 PDF']
 type DocumentState = JobItemState | 'batch' | 'passed' | 'unfinished'
 
 // Keep upload indices even when cleaning errors shrink the next phase.
@@ -24,53 +24,73 @@ interface DocumentProgress {
   step?: number
 }
 
-export function documentProgress(job: Job<DocConvertResult>): DocumentProgress {
+export function documentProgress(job: Job<DocConvertResult>, t: Translate): DocumentProgress {
   const { state, progress, items, result } = job
   const word = job.tool === 'doc-to-pdf'
-  if (state === 'failed') return { status: state, title: '转换未完成' }
+  if (state === 'failed') return { status: state, title: t('转换未完成', 'Conversion failed') }
   if (state !== 'running') {
     const done = result?.done.length ?? 0
     const failed = result?.failed.length ?? 0
     const left = items.length - done - failed
     const summary = [
-      done && `${done} 份成功`,
-      failed && `${failed} 份失败`,
-      left > 0 && `${left} 份未完成`,
-    ].filter(Boolean).join('，')
+      done && t(`${done} 份成功`, `${done} succeeded`),
+      failed && t(`${failed} 份失败`, `${failed} failed`),
+      left > 0 && t(`${left} 份未完成`, `${left} unfinished`),
+    ].filter(Boolean).join(t('，', ', '))
     const stopped = state === 'cancelled'
     return {
       status: stopped ? state : failed ? (done ? 'partial' : 'failed') : 'done',
-      title: stopped ? `已停止 · ${summary || '未开始转换'}` : summary || '转换已结束',
+      title: stopped ? t('已停止 · ', 'Stopped · ') + (summary || t('未开始转换', 'Conversion had not started'))
+        : summary || t('转换已结束', 'Conversion finished'),
       detail: !result?.artifact_id
-        ? '本批没有可下载的结果，原文件保持不变。'
+        ? t('本批没有可下载的结果，原文件保持不变。', 'No files are available for download. The originals are unchanged.')
         : word
-          ? 'converted_pdfs.zip · 包含成功转换的 PDF'
-          : 'markdown.zip · 包含 Markdown 文件和提取的图片等资源',
+          ? t('converted_pdfs.zip · 包含成功转换的 PDF', 'converted_pdfs.zip · Converted PDFs')
+          : t('markdown.zip · 包含 Markdown 文件和提取的图片等资源', 'markdown.zip · Markdown files, images, and other extracted assets'),
     }
   }
 
   const { phase, index, current, total } = progress ?? {}
-  const file = index === undefined ? '' : items[index]?.name
-  const nth = `第 ${current} / ${total} 份`
+  const file = index === undefined ? '' : items[index]?.name ?? ''
+  const pdfSteps = [t('清理修订和批注', 'Clean documents'), t('批量转换', 'Convert batch'), t('打包 PDF', 'Create ZIP')]
+  const nth = t(`第 ${current} / ${total} 份`, `${current} / ${total}`)
   const running = { status: 'running' } as const
   switch (phase) {
     case 'lock':
-      return { ...running, title: '等待 LibreOffice', detail: '转换服务空闲后将自动开始。' }
+      return {
+        ...running, title: t('等待 LibreOffice', 'Waiting for LibreOffice'),
+        detail: t('转换服务空闲后将自动开始。', 'Conversion will start when LibreOffice is available.'),
+      }
     case 'clean':
-      return { ...running, title: `正在清理 · ${nth}`, detail: `${file} · 接受修订并移除批注`, steps: pdfSteps, step: 0 }
+      return {
+        ...running, title: t('正在清理 · ', 'Cleaning · ') + nth,
+        detail: file + t(' · 接受修订并移除批注', ' · Accepting changes and removing comments'),
+        steps: pdfSteps, step: 0,
+      }
     case 'batch':
-      return { ...running, title: `正在批量转换 ${total} 份文档`, detail: 'LibreOffice 正在处理整批文档，完成后会自动打包。', steps: pdfSteps, step: 1 }
+      return {
+        ...running,
+        title: t(`正在批量转换 ${total} 份文档`, `Converting ${counted(total ?? items.length, 'document')}`),
+        detail: t('LibreOffice 正在处理整批文档，完成后会自动打包。', 'LibreOffice is processing the batch. Toolkit will then package the PDFs.'),
+        steps: pdfSteps, step: 1,
+      }
     case 'zip':
-      return { ...running, title: `正在打包 · ${nth}`, detail: `${file} · 将转换成功的 PDF 加入压缩包`, steps: pdfSteps, step: 2 }
+      return {
+        ...running, title: t('正在打包 · ', 'Packaging · ') + nth,
+        detail: file + t(' · 将转换成功的 PDF 加入压缩包', ' · Adding converted PDF to ZIP'),
+        steps: pdfSteps, step: 2,
+      }
     case 'convert':
       return {
         ...running,
-        title: `正在转换 · ${nth}`,
-        detail: `${file} · ${/\.(docx|pptx|xlsx)$/i.test(file) ? 'Office 文档使用 Flash 模式' : '正在提取文档内容'}`,
+        title: t('正在转换 · ', 'Converting · ') + nth,
+        detail: file + ' · ' + (/\.(docx|pptx|xlsx)$/i.test(file)
+          ? t('Office 文档使用 Flash 模式', 'Converting Office files in Flash mode')
+          : t('正在提取文档内容', 'Extracting document contents')),
       }
     case 'finish':
-      return { ...running, title: '正在汇总本批结果' }
+      return { ...running, title: t('正在汇总本批结果', 'Collecting batch results') }
     default:
-      return { ...running, title: '等待开始转换', detail: job.message }
+      return { ...running, title: t('等待开始转换', 'Waiting to convert'), detail: job.message }
   }
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { TOOL_DETAILS, TOOL_GROUPS, toolPath, type EnabledTool, type ToolGroup } from './tools'
+import { GROUP_LABELS, TOOL_DETAILS, TOOL_GROUPS, toolPath, type EnabledTool, type ToolGroup } from './tools'
+import { useI18n } from './i18n'
 import { activeTask, type Task } from './tasks'
 import Icon from './components/Icon'
 import ToolIcon from './components/ToolIcon'
@@ -12,14 +13,16 @@ import EmptyState from './components/EmptyState'
 const shortcuts = ['remux', 'doc-to-markdown', 'file-gatherer', 'cache-purge']
 
 function TaskList({ tasks, empty }: { tasks: Task[]; empty: string }) {
+  const { t } = useI18n()
   if (!tasks.length) {
-    return <EmptyState icon="activity" title={empty}><Link to="/library">前往工具库，开始新任务</Link></EmptyState>
+    return <EmptyState icon="activity" title={empty}><Link to="/library">{t('前往工具库，开始新任务', 'Start a task from the tool library')}</Link></EmptyState>
   }
   return (
-    <section className="task-list" aria-label="任务列表">
+    <section className="task-list" aria-label={t('任务列表', 'Task list')}>
       {tasks.map(({ slug, title, subject, status, job, progress }) => {
-        const name = TOOL_DETAILS[slug].title
-        const action = status === 'running' ? '查看进度' : status === 'waiting' ? '继续操作' : '查看结果'
+        const name = t(...TOOL_DETAILS[slug].title)
+        const action = status === 'running' ? t('查看进度', 'View progress')
+          : status === 'waiting' ? t('继续操作', 'Continue') : t('查看结果', 'View results')
         return (
           <Link className="task-row" key={slug} to={toolPath(slug)}>
             <span className="tool-identity">
@@ -41,40 +44,42 @@ function TaskList({ tasks, empty }: { tasks: Task[]; empty: string }) {
 }
 
 export function TaskCenter({ tasks }: { tasks: Task[] }) {
+  const { t } = useI18n()
   const [filter, setFilter] = useState(0)
   const sets = [tasks, tasks.filter(t => t.status === 'running'), tasks.filter(t => t.status === 'waiting'), tasks.filter(t => !activeTask(t))]
   return (
     <>
-      <header className="page-head"><h1>任务中心</h1></header>
+      <header className="page-head"><h1>{t('任务中心', 'Task Center')}</h1></header>
       <div className="row space-between">
-        <div className="filter-group" role="group" aria-label="按状态筛选">
-          {['全部', '进行中', '等你操作', '已结束'].map((name, i) =>
-            <button key={name} aria-pressed={filter === i} onClick={() => setFilter(i)}>{name} {sets[i].length}</button>
+        <div className="filter-group" role="group" aria-label={t('按状态筛选', 'Filter by status')}>
+          {[t('全部', 'All'), t('进行中', 'Running'), t('等你操作', 'Needs input'), t('已结束', 'Finished')].map((name, i) =>
+            <button key={i} aria-pressed={filter === i} onClick={() => setFilter(i)}>{name} {sets[i].length}</button>
           )}
         </div>
-        <Link className="btn sm" to="/library"><Icon name="plus" size={15} />新建任务</Link>
+        <Link className="btn sm" to="/library"><Icon name="plus" size={15} />{t('新建任务', 'New task')}</Link>
       </div>
-      <TaskList tasks={sets[filter]} empty="当前没有这类任务" />
-      <p className="hint">这里显示每个工具的最近一次任务。切换工具时任务会继续，请保持 Toolkit 窗口和服务开启。</p>
+      <TaskList tasks={sets[filter]} empty={t('当前没有这类任务', 'No tasks in this view')} />
+      <p className="hint">{t('这里显示每个工具的最近一次任务。切换工具时任务会继续，请保持 Toolkit 窗口和服务开启。', 'Each tool shows its latest task. Tasks continue when you switch tools. Keep this window and the Toolkit service open.')}</p>
     </>
   )
 }
 
 export function Library({ tools }: { tools: EnabledTool[] }) {
-  const [group, setGroup] = useState<ToolGroup | '全部'>('全部')
-  const options = ['全部', ...TOOL_GROUPS.filter(g => tools.some(t => t.group === g))] as const
+  const { t } = useI18n()
+  const [group, setGroup] = useState<ToolGroup | 'all'>('all')
+  const options = ['all', ...TOOL_GROUPS.filter(g => tools.some(tool => tool.group === g))] as const
   return (
     <>
-      <header className="page-head"><h1>工具库</h1></header>
-      <div className="filter-group" role="group" aria-label="工具分类">
+      <header className="page-head"><h1>{t('工具库', 'Tool Library')}</h1></header>
+      <div className="filter-group" role="group" aria-label={t('工具分类', 'Tool categories')}>
         {options.map(g => (
           <button key={g} aria-pressed={g === group} onClick={() => setGroup(g)}>
-            {g === '全部' ? '全部 ' + tools.length : g}
+            {g === 'all' ? t('全部 ', 'All ') + tools.length : t(GROUP_LABELS[g][0], GROUP_LABELS[g][1])}
           </button>
         ))}
       </div>
       <div className="library-grid">
-        {tools.filter(t => group === '全部' || t.group === group).map(tool => (
+        {tools.filter(tool => group === 'all' || tool.group === group).map(tool => (
           <Link key={tool.slug} to={toolPath(tool.slug)} className="tool-identity">
             <ToolIcon slug={tool.slug} />
             <span><strong>{tool.title}</strong><small>{tool.description}</small></span>
@@ -87,14 +92,15 @@ export function Library({ tools }: { tools: EnabledTool[] }) {
 }
 
 export default function Home({ tools, tasks }: { tools: EnabledTool[]; tasks: Task[] }) {
+  const { t } = useI18n()
   const ordered = [...tools].sort((a, b) =>
     (shortcuts.indexOf(a.slug) < 0 ? 4 : shortcuts.indexOf(a.slug)) -
     (shortcuts.indexOf(b.slug) < 0 ? 4 : shortcuts.indexOf(b.slug)))
   const recent = [...tasks].sort((a, b) => Number(activeTask(b)) - Number(activeTask(a))).slice(0, 4)
   return (
     <>
-      <header className="page-head"><h1>工作台</h1></header>
-      <section className="shortcuts" aria-label="常用工具">
+      <header className="page-head"><h1>{t('工作台', 'Workspace')}</h1></header>
+      <section className="shortcuts" aria-label={t('常用工具', 'Quick access')}>
         {ordered.slice(0, 4).map(tool => (
           <Link key={tool.slug} to={toolPath(tool.slug)}>
             <ToolIcon slug={tool.slug} />{tool.title}
@@ -102,10 +108,10 @@ export default function Home({ tools, tasks }: { tools: EnabledTool[]; tasks: Ta
         ))}
       </section>
       <div className="row space-between recent-head">
-        <h2>最近任务</h2>
-        <Link to="/jobs" className="quiet-link">查看全部 <Icon name="chevron" size={14} /></Link>
+        <h2>{t('最近任务', 'Recent tasks')}</h2>
+        <Link to="/jobs" className="quiet-link">{t('查看全部', 'View all')} <Icon name="chevron" size={14} /></Link>
       </div>
-      <TaskList tasks={recent} empty="还没有任务" />
+      <TaskList tasks={recent} empty={t('还没有任务', 'No tasks yet')} />
     </>
   )
 }

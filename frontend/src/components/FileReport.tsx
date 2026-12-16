@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react'
+import { useI18n } from '../i18n'
 import type { NamedFailure } from '../types/api'
 import Button from './Button'
 import CodeBox from './CodeBox'
@@ -19,6 +20,7 @@ export function FileDetails({ title, rows }: { title: string; rows: [string, Rea
 const PAGE_SIZE = 20
 
 export function FileList({ title, paths }: { title: string; paths: string[] }) {
+  const { t } = useI18n()
   const [start, setStart] = useState(0)
   const end = Math.min(start + PAGE_SIZE, paths.length)
   const page = paths.slice(start, end)
@@ -29,8 +31,8 @@ export function FileList({ title, paths }: { title: string; paths: string[] }) {
         {paths.length > PAGE_SIZE && (
           <div className="row">
             <span aria-live="polite">{start + 1}–{end} / {paths.length}</span>
-            <Button size="sm" onClick={() => setStart(start - PAGE_SIZE)} disabled={start === 0}>上一页</Button>
-            <Button size="sm" onClick={() => setStart(end)} disabled={end === paths.length}>下一页</Button>
+            <Button size="sm" onClick={() => setStart(start - PAGE_SIZE)} disabled={start === 0}>{t('上一页', 'Previous')}</Button>
+            <Button size="sm" onClick={() => setStart(end)} disabled={end === paths.length}>{t('下一页', 'Next')}</Button>
           </div>
         )}
       </div>
@@ -51,12 +53,13 @@ export function FileList({ title, paths }: { title: string; paths: string[] }) {
 }
 
 export function FileErrors({ title, items }: { title: string; items: NamedFailure[] | string[] }) {
+  const { errorText } = useI18n()
   if (!items.length) return null
   return (
     <details className="expander file-errors" open>
       <summary>{title} · {items.length}</summary>
       <div className="body">
-        <CodeBox text={items.map(f => typeof f === 'string' ? f : `${f.name} · ${f.error}`).join('\n')} />
+        <CodeBox text={items.map(f => typeof f === 'string' ? errorText(f) : `${f.name} · ${errorText(f.error)}`).join('\n')} />
       </div>
     </details>
   )

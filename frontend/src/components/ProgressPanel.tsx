@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useToolActive } from '../toolHost'
+import { useI18n } from '../i18n'
 import Icon from './Icon'
 
 export type ProgressStatus = 'running' | 'waiting' | 'done' | 'failed' | 'partial' | 'cancelled'
@@ -25,6 +26,7 @@ export function StatusIcon({ status }: { status: ProgressStatus }) {
 }
 
 export function Elapsed({ start, end }: { start?: string | null; end?: string | null }) {
+  const { t } = useI18n()
   const visible = useToolActive()
   const [fallback] = useState(() => Date.now())
   const [now, setNow] = useState(() => Date.now())
@@ -36,8 +38,8 @@ export function Elapsed({ start, end }: { start?: string | null; end?: string | 
   const seconds = Math.max(0, Math.floor(((end ? Date.parse(end) : now) - (start ? Date.parse(start) : fallback)) / 1000))
   if (!Number.isFinite(seconds)) return null
   const pad = (n: number) => String(n).padStart(2, '0')
-  const duration = end && seconds === 0 ? '不到 1 秒' : `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`
-  return <span className="elapsed"><Icon name="clock" size={14} />{end ? '耗时' : '已用'} {duration}</span>
+  const duration = end && seconds === 0 ? t('不到 1 秒', '< 1 s') : `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`
+  return <span className="elapsed"><Icon name="clock" size={14} />{end ? t('耗时', 'Duration') : t('已用', 'Elapsed')} {duration}</span>
 }
 
 export function Meter({ current, total, label }: { current: number; total: number; label: string }) {
@@ -53,6 +55,7 @@ export function Meter({ current, total, label }: { current: number; total: numbe
 export default function ProgressPanel({
   status, title, detail, steps, step, actions, segments, progress, startedAt, finishedAt,
 }: ProgressPanelProps) {
+  const { t } = useI18n()
   const live = status === 'running'
   const parts = title.split(/(\d+\s*\/\s*\d+)/)
   return (
@@ -69,7 +72,7 @@ export default function ProgressPanel({
       {progress && live && <Meter label={title} {...progress} />}
       {detail && <div className="progress-detail">{detail}</div>}
       {steps && step !== undefined && (
-        <ol className="progress-steps" aria-label="处理阶段">
+        <ol className="progress-steps" aria-label={t('处理阶段', 'Processing stages')}>
           {steps.map((text, index) => (
             <li key={text} aria-current={index === step ? 'step' : undefined}>
               {index < step ? <StatusIcon status="done" /> : <span>{index + 1}</span>}{text}

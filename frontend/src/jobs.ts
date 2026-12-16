@@ -3,9 +3,15 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
 import { useToolBusy } from './toolHost'
 import type { Job, JobStarted } from './types/api'
+import type { Translate } from './i18n'
 
-export type TrackedSnapshot<R> = Job<R> & { syncMessage?: string }
+export type TrackedSnapshot<R> = Job<R> & { sync?: 'loading' | 'reconnecting' }
 export type AnyJob = TrackedSnapshot<unknown>
+
+export function syncMessage(job: AnyJob, t: Translate) {
+  if (job.sync === 'loading') return t('正在获取任务进度', 'Getting task progress…')
+  if (job.sync === 'reconnecting') return t('连接中断，正在重新获取进度', 'Connection lost. Reconnecting…')
+}
 
 export interface TrackedJob {
   snapshot: AnyJob

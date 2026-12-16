@@ -32,9 +32,10 @@
   color: var(--muted);
 }
 .links-row strong { color: var(--text); overflow-wrap: anywhere; }
+.links-row > .btn { flex-shrink: 0; }
 .links-row > span:first-child:not(.grow) { flex-shrink: 0; }
 .links-row > strong:last-child { margin-left: auto; text-align: right; }
-.links-modes { display: flex; gap: 4px; }
+.links-modes { display: flex; flex-wrap: wrap; gap: 4px; }
 .links-modes button {
   border: 0;
   color: var(--muted);
@@ -73,7 +74,7 @@
 .tor-toggle[aria-expanded="true"] > svg:last-child { transform: rotate(90deg); }
 .tor-toggle:disabled { cursor: default; }
 .tor-toggle:hover:not(:disabled) strong { color: var(--blue); }
-.tor-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.tor-state { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; white-space: nowrap; }
 .tor-files { max-height: 340px; overflow-y: auto; }
 .tor-file { display: flex; align-items: center; gap: 10px; padding: 7px 0; cursor: pointer; }
 .tor-file:hover { background: var(--panel-2); }

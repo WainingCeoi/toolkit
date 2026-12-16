@@ -12,7 +12,7 @@ function pending(id: string, toolPath: string): TrackedJob {
     toolPath,
     snapshot: {
       id, tool: parseToolSlug(toolPath) ?? '', state: 'running', items: [], message: '',
-      result: null, error: null, created_at: '', syncMessage: '正在获取任务进度',
+      result: null, error: null, created_at: '', sync: 'loading',
     },
   }
 }
@@ -51,14 +51,14 @@ export function JobsProvider({ children }: { children: ReactNode }) {
     const update = (snapshot: AnyJob) => {
       setJobs(prev => ({
         ...prev,
-        [id]: { toolPath, snapshot: { ...initial.snapshot, syncMessage: undefined, ...snapshot } },
+        [id]: { toolPath, snapshot: { ...initial.snapshot, sync: undefined, ...snapshot } },
       }))
     }
     const disconnected = () => {
       setJobs(prev => {
         const job = prev[id]
         if (!job) return prev
-        const snapshot = { ...job.snapshot, syncMessage: '连接中断，正在重新获取进度' }
+        const snapshot = { ...job.snapshot, sync: 'reconnecting' as const }
         return { ...prev, [id]: { toolPath, snapshot } }
       })
     }
@@ -82,8 +82,8 @@ export function JobsProvider({ children }: { children: ReactNode }) {
       return await followJob<unknown>(id, update, disconnected)
     } catch (err) {
       const error = err instanceof ApiError && err.status === 404
-        ? '任务记录已过期，请核对输出后再开始新任务。' : (err as Error).message
-      update({ ...initial.snapshot, syncMessage: undefined, state: 'failed', error })
+        ? 'This job is no longer available.' : (err as Error).message
+      update({ ...initial.snapshot, sync: undefined, state: 'failed', error })
       return null
     }
   }, [dismiss])

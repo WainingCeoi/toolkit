@@ -9,7 +9,7 @@
 .doc-choice input, .doc-chats input { margin: 0; width: 15px; height: 15px; accent-color: var(--blue); flex-shrink: 0; }
 .doc-choice:not(:has(:checked)) { color: var(--muted); }
 .doc-line { padding: 10px 5px; font-size: 13.5px; min-height: 52px; border-bottom: 1px solid var(--edge); }
-.doc-state { min-width: 80px; gap: 5px; justify-content: flex-end; }
+.doc-state { flex-shrink: 0; min-width: 80px; gap: 5px; justify-content: flex-end; }
 .doc-line[data-status="running"], .doc-line:has(:checked) { color: var(--blue); font-weight: 550; background: color-mix(in srgb, var(--blue) 5%, transparent); }
 .doc-line[data-status="running"] .doc-state { color: var(--blue); }
 .doc-line[data-status="running"] .doc-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }

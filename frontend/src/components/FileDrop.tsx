@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react'
 import Icon from './Icon'
 import { formatBytes } from '../formatBytes'
+import { useI18n } from '../i18n'
 
 interface FileDropProps {
   accept?: string
@@ -11,6 +12,7 @@ interface FileDropProps {
 }
 
 export default function FileDrop({ accept, files, onChange, hint, renderFile }: FileDropProps) {
+  const { t } = useI18n()
   const input = useRef<HTMLInputElement>(null)
   const [drag, setDrag] = useState(false)
 
@@ -28,7 +30,7 @@ export default function FileDrop({ accept, files, onChange, hint, renderFile }: 
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.current?.click() }
         }}
         role="button"
-        aria-label={hint || '选择要上传的文件'}
+        aria-label={hint || t('选择要上传的文件', 'Choose files to upload')}
         tabIndex={0}
         onDragOver={(e) => {
           e.preventDefault()
@@ -42,7 +44,7 @@ export default function FileDrop({ accept, files, onChange, hint, renderFile }: 
         }}
       >
         <span className="upload-icon"><Icon name="upload" size={23} /></span>
-        <span>{hint || '拖放文件到此处，或点击选择'}</span>
+        <span>{hint || t('拖放文件到此处，或点击选择', 'Drop files here or click to browse')}</span>
         {accept && <span className="filedrop-caption">{accept.split(',').join(' · ')}</span>}
         <input
           ref={input}
@@ -60,7 +62,7 @@ export default function FileDrop({ accept, files, onChange, hint, renderFile }: 
           {files.map((f, i) => (
             <li key={`${f.name}-${i}`}>
               {renderFile ? renderFile(f, formatBytes(f.size)) : <span>{f.name} · {formatBytes(f.size)}</span>}
-              <button type="button" aria-label={`移除 ${f.name}`} onClick={() => onChange(files.filter((_, j) => j !== i))}>
+              <button type="button" aria-label={t('移除 ', 'Remove ') + f.name} onClick={() => onChange(files.filter((_, j) => j !== i))}>
                 <Icon name="close" size={14} />
               </button>
             </li>

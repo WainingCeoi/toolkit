@@ -46,7 +46,7 @@ export function useTheme(): [ThemeMode, (next: ThemeMode) => void] {
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === KEY) {
+      if (e.key === KEY || e.key === null) {
         const next = getStoredMode()
         applyMode(next)
         setModeState(next)

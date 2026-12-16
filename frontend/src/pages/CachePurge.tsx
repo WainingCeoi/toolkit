@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { ApiError, api } from '../api'
+import { counted, useI18n } from '../i18n'
 import { useToolJob } from '../jobs'
 import { useToolActivity, useToolBusy } from '../toolHost'
-import { fileProgress, PURGE_STEPS } from '../fileProgress'
+import { fileProgress, purgeSteps } from '../fileProgress'
 import { formatBytes } from '../formatBytes'
 import FolderField from '../components/FolderField'
 import JobPanel from '../components/JobPanel'
@@ -41,11 +42,12 @@ function livePatterns(raw: string): string[] {
 }
 
 export default function CachePurge() {
+  const { t, errorText } = useI18n()
   const [folder, setFolder] = useState('~/Desktop')
   const [patternsRaw, setPatternsRaw] = useState(DEFAULT_PATTERNS)
   const [scan, setScan] = useState<ScanState | null>(null)
   const [scanning, setScanning] = useState(false)
-  const [scanError, setScanError] = useState<string | null>(null)
+  const [scanError, setScanError] = useState<Error | 'expired' | null>(null)
   const [confirm, setConfirm] = useState(false)
   const { start, snapshot, running, error, setError, newTask } = useToolJob<PurgeResult>('/tools/cache-purge')
 
@@ -53,8 +55,15 @@ export default function CachePurge() {
   const current = scan && scan.folder === folder && scan.patterns === patternsRaw ? scan : null
   const count = current?.files.length ?? 0
   const review = current && count > 0
-  const title = scanning ? '正在扫描缓存' : scanError ? '需要重新扫描'
-    : review ? `待核对 · ${count} 个文件，共 ${formatBytes(current.total_bytes)}` : '没有找到匹配文件'
+  const title = scanning ? t('正在扫描缓存', 'Scanning for cache files') : scanError ? t('需要重新扫描', 'Scan again')
+    : review ? t(`待核对 · ${count} 个文件，共 ${formatBytes(current.total_bytes)}`, `Review ${counted(count, 'file')} · ${formatBytes(current.total_bytes)}`)
+    : t('没有找到匹配文件', 'No matching files found')
+  const detail = scanError === 'expired'
+    ? t('清单已过期或已使用，请重新扫描并核对最新路径。', 'This list expired or was already used. Scan again and review the new paths.')
+    : scanError ? errorText(scanError.message)
+    : scanning ? t('正在匹配文件，核对清单前不会删除任何内容。', 'Looking for matches. Nothing will be deleted until you confirm.')
+    : review ? t('确认后将永久删除清单中的全部文件，无法从废纸篓恢复。', 'Confirming permanently deletes every file on the list. You cannot recover them from the Trash.')
+    : t('没有删除任何文件。', 'No files were deleted.')
   const status = scanning ? 'running' : scanError ? 'failed' : review ? 'waiting'
     : current ? (current.errors.length ? 'partial' : 'done') : null
   useToolBusy(scanning)
@@ -63,7 +72,7 @@ export default function CachePurge() {
   function expire() {
     setScan(null)
     setConfirm(false)
-    setScanError('清单已过期或已使用，请重新扫描并核对最新路径。')
+    setScanError('expired')
   }
 
   // The server still enforces expiry and single use if the browser suspends this timer.
@@ -83,7 +92,7 @@ export default function CachePurge() {
       const result = await api.purgeScan(folder, patternsRaw)
       setScan({ ...result, folder, patterns: patternsRaw })
     } catch (err) {
-      setScanError((err as Error).message)
+      setScanError(err as Error)
     } finally {
       setScanning(false)
     }
@@ -113,12 +122,12 @@ export default function CachePurge() {
     <>
       <div className="file-pair">
         <FolderField
-          label="扫描目录" value={folder} startDir={folder}
+          label={t('扫描目录', 'Folder to scan')} value={folder} startDir={folder}
           onChange={value => { setFolder(value); setConfirm(false) }}
           placeholder="~/Library/Caches"
         />
         <div className="field">
-          <label htmlFor="purge-patterns">扩展名或匹配规则</label>
+          <label htmlFor="purge-patterns">{t('扩展名或匹配规则', 'Extensions or patterns')}</label>
           <input
             id="purge-patterns"
             className="control"
@@ -127,18 +136,18 @@ export default function CachePurge() {
             placeholder={DEFAULT_PATTERNS}
             spellCheck={false}
           />
-          <p className="hint">用空格或逗号分隔，tmp 会匹配 *.tmp。</p>
+          <p className="hint">{t('用空格或逗号分隔，tmp 会匹配 *.tmp。', 'Separate entries with spaces or commas. Enter tmp to match *.tmp.')}</p>
         </div>
       </div>
       {matching.length > 0
-        ? <p className="file-message">{matching.length} 条规则 · <code>{matching.join(', ')}</code></p>
-        : <p className="file-message">请至少输入一条具体规则。匹配全部文件的规则会被忽略。</p>}
-      {scan && !current && <p className="note warn">目录或规则已更改，请重新扫描。</p>}
+        ? <p className="file-message">{t(`${matching.length} 条规则`, counted(matching.length, 'pattern'))} · <code>{matching.join(', ')}</code></p>
+        : <p className="file-message">{t('请至少输入一条具体规则。匹配全部文件的规则会被忽略。', 'Enter at least one specific pattern. Toolkit ignores patterns that match every file.')}</p>}
+      {scan && !current && <p className="note warn">{t('目录或规则已更改，请重新扫描。', 'The folder or patterns changed. Scan again.')}</p>}
       <div className="row">
         <Button variant={review ? 'secondary' : 'primary'} onClick={runScan} disabled={!folder.trim() || !matching.length}>
-          {scan || scanError ? '重新扫描缓存' : '扫描缓存'}
+          {scan || scanError ? t('重新扫描缓存', 'Scan again') : t('扫描缓存', 'Scan for cache files')}
         </Button>
-        <span className="hint">扫描只生成清单。删除前需要确认所有匹配文件。</span>
+        <span className="hint">{t('扫描只生成清单。删除前需要确认所有匹配文件。', 'Scanning creates a list. Review all matches before deleting.')}</span>
       </div>
     </>
   )
@@ -150,50 +159,53 @@ export default function CachePurge() {
         {snapshot ? (
           <JobPanel
             snapshot={snapshot}
-            {...fileProgress(snapshot)}
-            stopHint="当前批次可能会继续删除文件。已删除的文件无法恢复，再次清理前需要重新扫描。"
-            actions={!running && <Button size="sm" onClick={newTask}>新建任务</Button>}
+            {...fileProgress(snapshot, t)}
+            stopHint={t('当前批次可能会继续删除文件。已删除的文件无法恢复，再次清理前需要重新扫描。',
+              'The current batch may still delete files. You cannot undo deletions. Scan again before the next cleanup.')}
+            actions={!running && <Button size="sm" onClick={newTask}>{t('新建任务', 'New task')}</Button>}
           >
             {result && <>
-              <FileErrors title="删除失败" items={result.failed} />
-              {result.deleted.length > 0 && <FileList title="已删除文件" paths={result.deleted} />}
+              <FileErrors title={t('删除失败', 'Failed deletions')} items={result.failed} />
+              {result.deleted.length > 0 && <FileList title={t('已删除文件', 'Deleted files')} paths={result.deleted} />}
             </>}
           </JobPanel>
         ) : running ? (
-          <ProgressPanel title="正在提交清理任务" status="running" steps={PURGE_STEPS} step={2} />
+          <ProgressPanel title={t('正在提交清理任务', 'Starting cleanup')} status="running" steps={purgeSteps(t)} step={2} />
         ) : (
           <>
             {status && (
               <ProgressPanel
                 title={title}
                 status={status}
-                steps={scanning || review ? PURGE_STEPS : undefined}
+                steps={scanning || review ? purgeSteps(t) : undefined}
                 step={scanning ? 0 : 1}
-                detail={scanError ?? (scanning ? '正在匹配文件，核对清单前不会删除任何内容。'
-                  : review ? '确认后将永久删除清单中的全部文件，无法从废纸篓恢复。' : '没有删除任何文件。')}
+                detail={detail}
               />
             )}
             {current && <>
               {current.rejected_tokens.length > 0 && (
-                <div className="note warn">已忽略范围过大的规则 · {current.rejected_tokens.join(', ')}</div>
+                <div className="note warn">{t('已忽略范围过大的规则', 'Ignored overly broad patterns')} · {current.rejected_tokens.join(', ')}</div>
               )}
-              <FileErrors title="未能扫描的位置" items={current.errors} />
+              <FileErrors title={t('未能扫描的位置', 'Locations that could not be scanned')} items={current.errors} />
               {review && <>
-                <FileList key={current.scan_id} title="待删除清单" paths={current.files} />
+                <FileList key={current.scan_id} title={t('待删除清单', 'Files to delete')} paths={current.files} />
                 <label className="check">
                   <input type="checkbox" checked={confirm} onChange={event => setConfirm(event.target.checked)} />
-                  我已核对以上 {count} 个路径，确认永久删除清单中的所有文件。
+                  {t(`我已核对以上 ${count} 个路径，确认永久删除清单中的所有文件。`,
+                    `I reviewed ${counted(count, 'path')} and confirm permanent deletion of every file on this list.`)}
                 </label>
                 <div className="row">
-                  <Button variant="danger" onClick={runDelete} disabled={!confirm}>永久删除 {count} 个文件</Button>
-                  <span className="file-message">清单有效期为 30 分钟，修改规则后需要重新扫描。</span>
+                  <Button variant="danger" onClick={runDelete} disabled={!confirm}>
+                    {t(`永久删除 ${count} 个文件`, `Permanently delete ${counted(count, 'file')}`)}
+                  </Button>
+                  <span className="file-message">{t('清单有效期为 30 分钟，修改规则后需要重新扫描。', 'The list expires in 30 minutes. Scan again if you change the patterns.')}</span>
                 </div>
               </>}
             </>}
             {!scanning && setup}
           </>
         )}
-        {error && <div className="note error" role="alert">{error}</div>}
+        {error && <div className="note error" role="alert">{errorText(error)}</div>}
       </div>
     </div>
   )

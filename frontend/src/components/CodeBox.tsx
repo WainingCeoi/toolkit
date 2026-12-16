@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { copyText } from '../clipboard'
+import { useI18n } from '../i18n'
 
 type CopyStatus = 'idle' | 'copied' | 'failed'
 
 export default function CodeBox({ text }: { text: string }) {
+  const { t } = useI18n()
   const [status, setStatus] = useState<CopyStatus>('idle')
 
   async function copy() {
@@ -16,7 +18,7 @@ export default function CodeBox({ text }: { text: string }) {
     setTimeout(() => setStatus('idle'), 1500)
   }
 
-  const label = status === 'copied' ? '已复制' : status === 'failed' ? '请手动复制' : '复制'
+  const label = status === 'copied' ? t('已复制', 'Copied') : status === 'failed' ? t('请手动复制', 'Copy manually') : t('复制', 'Copy')
 
   return (
     <div className="codebox">
