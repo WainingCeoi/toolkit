@@ -1,8 +1,7 @@
 """Remux Processor engine: parallel, lossless ffmpeg stream-copy remuxing."""
 
 import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
 from pathlib import Path
 
@@ -131,18 +130,19 @@ def run_remux_batch(tasks: list[dict], max_workers: int, job) -> list[dict]:
     lock = threading.Lock()
     killed: set = set()
 
-    for i in range(len(tasks)):
+    def run(i: int, task: dict) -> dict:
+        if job.cancelled:
+            return {"task_id": task["task_id"], "cancelled": True}
         job.update_item(i, state="running")
+        return run_remux_task(task, progress_state, lock, ff_registry)
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = [
-            executor.submit(run_remux_task, t, progress_state, lock, ff_registry)
-            for t in tasks
-        ]
-        while not all(f.done() for f in futures):
+        futures = {executor.submit(run, i, t): i for i, t in enumerate(tasks)}
+        pending = set(futures)
+        while pending:
             if job.cancelled:
                 # Kill live ffmpeg too: a hung one would keep the job alive forever.
-                for f in futures:
+                for f in pending:
                     f.cancel()
                 with lock:
                     live = list(ff_registry.items())
@@ -152,26 +152,28 @@ def run_remux_batch(tasks: list[dict], max_workers: int, job) -> list[dict]:
                         killed.add(task_id)
                     except Exception:
                         pass  # already exited between snapshot and kill
-            with lock:
-                snapshot = dict(progress_state)
-            for i, t in enumerate(tasks):
-                pct = max(0, min(100, int(snapshot.get(t["task_id"], 0))))
-                job.update_item(i, pct=pct)
-            time.sleep(0.2)
-        results = [f.result() for f in futures if not f.cancelled()]
-
-    results_by_id = {r["task_id"]: r for r in results}
-    for i, t in enumerate(tasks):
-        res = results_by_id.get(t["task_id"])
-        if res is not None and not res["success"] and t["task_id"] in killed:
-            # SIGKILL surfaces inside ffmpeg_progress_yield as an AttributeError.
-            res["cancelled"] = True
-            res["error"] = "Cancelled"
-            Path(t["output_video"]).unlink(missing_ok=True)
-        if res is None or res.get("cancelled"):
-            job.update_item(i, pct=0, state="pending")
-        elif res["success"]:
-            job.update_item(i, pct=100, state="done")
-        else:
-            job.update_item(i, pct=0, state="failed", error=res["error"])
-    return results
+            finished, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+            for future in pending:
+                if future.running():
+                    i = futures[future]
+                    with lock:
+                        pct = progress_state[tasks[i]["task_id"]]
+                    # Only a successful ffmpeg exit can publish 100%.
+                    job.update_item(i, pct=min(99, int(pct)))
+            for future in finished:
+                if future.cancelled():
+                    continue
+                i = futures[future]
+                res = future.result()
+                if res.get("cancelled"):
+                    continue
+                if res["success"]:
+                    job.update_item(i, pct=100, state="done")
+                elif res["task_id"] in killed:
+                    res["cancelled"] = True
+                    res["error"] = "Cancelled"
+                    Path(tasks[i]["output_video"]).unlink(missing_ok=True)
+                    job.update_item(i, state="pending")
+                else:
+                    job.update_item(i, state="failed", error=res["error"])
+    return [f.result() for f in futures if not f.cancelled()]

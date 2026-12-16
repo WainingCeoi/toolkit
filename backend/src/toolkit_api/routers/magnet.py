@@ -142,6 +142,8 @@ def _scrape(
     job: Job,
     urls: list[str],
     should_stop: Callable[[], bool] | None = None,
+    *,
+    automatic: bool = False,
 ) -> dict:
     """Fetch magnets for urls in parallel, then drop duplicate hrefs."""
     if not urls:
@@ -156,15 +158,27 @@ def _scrape(
             "duplicate_count": 0,
         }
     total = len(urls)
-    job.set_message(f"Fetching magnets… 0/{total}")
+    phase = "collect" if automatic else "manual"
 
-    def on_result(idx: int, result: dict) -> None:
-        job.set_message(f"Fetching magnets… {idx}/{total}")
+    def on_result(idx: int, _result: dict | None = None) -> None:
+        job.set_message(
+            f"Fetching magnets… {idx}/{total}",
+            phase=phase,
+            current=idx,
+            total=total,
+        )
 
+    on_result(0)
     successful, failed = magnet.scrape_magnets(
         urls, on_result=on_result, should_stop=should_stop
     )
-    job.set_message(f"Fetched {total}/{total} link(s).")
+    processed = len(successful) + len(failed)
+    job.set_message(
+        f"Fetched {processed}/{total} link(s).",
+        phase=phase,
+        current=processed,
+        total=total,
+    )
     unique_by_href = {r["result"]: r for r in successful}
     duplicate_count = len(successful) - len(unique_by_href)
     successful = list(unique_by_href.values())
@@ -228,7 +242,11 @@ def start_auto(req: AutoScrapeIn, state: StateDep) -> JobStartedOut:
             raise RuntimeError(ERR_NO_CUTOFF)
 
         def on_page(page_idx: int) -> None:
-            job.set_message(f"Finding unwatched videos from page {page_idx}...")
+            job.set_message(
+                f"Finding unwatched videos from page {page_idx}...",
+                phase="locate",
+                index=page_idx,
+            )
 
         def should_stop() -> bool:
             return job.cancelled
@@ -251,7 +269,7 @@ def start_auto(req: AutoScrapeIn, state: StateDep) -> JobStartedOut:
                 "warning": WARN_CUTOFF_NOT_FOUND,
                 "error": error,
             }
-        result = _scrape(job, urls, should_stop=should_stop)
+        result = _scrape(job, urls, should_stop=should_stop, automatic=True)
         result["cutoff_found"] = True
         # A cancelled scrape must not advance the cutoff past unfetched videos.
         if job.cancelled:

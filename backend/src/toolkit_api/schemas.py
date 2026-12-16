@@ -10,6 +10,15 @@ class JobItemOut(BaseModel):
     pct: int
     state: str  # pending | running | done | failed
     error: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
+class JobProgressOut(BaseModel):
+    phase: str
+    current: int | None = None
+    total: int | None = None
+    index: int | None = None
 
 
 class JobOut(BaseModel):
@@ -21,6 +30,9 @@ class JobOut(BaseModel):
     result: dict | None = None
     error: str | None = None
     created_at: str
+    finished_at: str | None = None
+    cancelling: bool = False
+    progress: JobProgressOut | None = None
 
 
 class JobStartedOut(BaseModel):

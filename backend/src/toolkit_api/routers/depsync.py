@@ -274,6 +274,18 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
         with _exclusive_root(canonical_root, manifests) as locks:
             releases = RuntimeReleases()
             projects = _project_roots(Path(canonical_root), manifests)
+            completed = 0
+            progress_lock = threading.Lock()
+
+            def report(message: str, *, finished: bool = False) -> None:
+                # Parallel projects must publish counts in completion order.
+                nonlocal completed
+                with progress_lock:
+                    if finished:
+                        completed += 1
+                    job.set_message(
+                        message, phase="scan", current=completed, total=len(manifests)
+                    )
 
             def scan_project(batch: list[depsync.Manifest]) -> list[dict]:
                 targets = []
@@ -281,10 +293,10 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
                 for manifest in batch:
                     if job.cancelled:
                         break
-                    job.set_message(f"Scanning {manifest.rel} …")
+                    report(f"Scanning {manifest.rel} …")
                     target = depsync.scan_manifest(
                         manifest,
-                        on_message=lambda line, rel=manifest.rel: job.set_message(
+                        on_message=lambda line, rel=manifest.rel: report(
                             f"{rel}: {line}"
                         ),
                         is_cancelled=lambda: job.cancelled,
@@ -300,6 +312,7 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
                         project
                     ).as_posix()
                     targets.append(target)
+                    report(manifest.rel, finished=True)
                 return targets
 
             batches = _project_batches(manifests, projects, locks)

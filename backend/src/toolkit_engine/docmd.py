@@ -123,10 +123,7 @@ def convert_batch(named_files, options, on_progress, mineru_cmd, is_cancelled=No
             if not safe:
                 failed.append((idx, name, "❌ Invalid filename."))
                 continue
-            on_progress(
-                int(idx / total * 100),
-                f"Converting {idx + 1}/{total} — {name}…",
-            )
+            on_progress(idx, f"Converting {idx + 1}/{total} — {name}…")
             # Separate workspaces also prevent same-stem output collisions.
             src = tmp / f"in_{idx}" / safe
             out_dir = tmp / f"out_{idx}"
@@ -165,5 +162,5 @@ def convert_batch(named_files, options, on_progress, mineru_cmd, is_cancelled=No
         if done:
             zip_bytes = buffer.getvalue()
 
-    on_progress(100, f"Converted {len(done)}/{total} file(s).")
+    on_progress(None, f"Converted {len(done)}/{total} file(s).")
     return zip_bytes, done, failed

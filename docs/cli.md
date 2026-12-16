@@ -33,6 +33,15 @@ toolkit call POST /doc-to-markdown --file files=report.docx --form tier=flash \
 ```
 
 Without `--wait`, the start response gives you a `job_id` for `toolkit job wait`.
+Use `toolkit call GET /jobs/JOB_ID` to read a snapshot. When available,
+`progress.phase` names the current step. Document conversion reports the
+one-based position in that step in `current` and the original zero-based
+file index in `index`. File operations report processed counts, including
+failures. A missing `total` means the size of that step is unknown.
+For remuxing, each item stays pending until its worker starts and reports
+its own result on exit. A cancellation request sets `cancelling` until the
+worker finishes. Check the final state and per-item results before retrying.
+
 If the final snapshot contains `result.artifact_id`, substitute that value in
 `toolkit call GET /artifacts/ARTIFACT_ID -o report-markdown.zip` to download it.
 Non-JSON responses require `-o FILE`. The parent directory must exist. Add

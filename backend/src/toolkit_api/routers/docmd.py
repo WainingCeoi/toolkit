@@ -70,8 +70,17 @@ def convert(
     }
 
     def worker(job):
-        def on_progress(pct, text):
-            job.set_message(text)
+        def on_progress(index, text):
+            if index is None:
+                job.set_message(text, phase="finish")
+            else:
+                job.set_message(
+                    text,
+                    phase="convert",
+                    current=index + 1,
+                    total=len(named),
+                    index=index,
+                )
 
         zip_bytes, done, failed = docmd.convert_batch(
             named, options, on_progress, mineru_cmd, lambda: job.cancelled

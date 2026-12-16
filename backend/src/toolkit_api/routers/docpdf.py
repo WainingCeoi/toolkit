@@ -49,16 +49,17 @@ def convert(state: StateDep, files: list[UploadFile] | None = None) -> JobStarte
     named = list(zip(unique_names, read_uploads(files), strict=True))
 
     def worker(job):
-        def on_progress(pct, text):
-            job.set_message(text)
+        def on_failure(index, error):
+            job.update_item(index, pct=100, state="failed", error=error)
 
         # One shared LibreOffice profile — no overlap; polled so Cancel still lands.
+        job.set_message("Waiting for LibreOffice…", phase="lock")
         while not state.soffice_lock.acquire(timeout=0.5):
             if job.cancelled:
                 return None
         try:
             zip_bytes, done, failed = docpdf.convert_batch(
-                named, on_progress, soffice, lambda: job.cancelled
+                named, job.set_message, on_failure, soffice, lambda: job.cancelled
             )
         finally:
             state.soffice_lock.release()
@@ -66,8 +67,6 @@ def convert(state: StateDep, files: list[UploadFile] | None = None) -> JobStarte
         # Only what the engine reported: a cancel leaves the rest of the batch pending.
         for idx, _arcname in done:
             job.update_item(idx, pct=100, state="done")
-        for idx, _name, error in failed:
-            job.update_item(idx, pct=100, state="failed", error=error)
 
         result = {
             "done": [arcname for _idx, arcname in done],
