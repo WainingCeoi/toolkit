@@ -5,12 +5,13 @@ import { useToolBusy } from './toolHost'
 import type { Job, JobStarted } from './types/api'
 import type { Translate } from './i18n'
 
-export type TrackedSnapshot<R> = Job<R> & { sync?: 'loading' | 'reconnecting' }
+export type TrackedSnapshot<R> = Job<R> & { sync?: 'loading' | 'reconnecting' | 'lost' }
 export type AnyJob = TrackedSnapshot<unknown>
 
 export function syncMessage(job: AnyJob, t: Translate) {
   if (job.sync === 'loading') return t('正在获取任务进度', 'Getting task progress…')
   if (job.sync === 'reconnecting') return t('连接中断，正在重新获取进度', 'Connection lost. Reconnecting…')
+  if (job.sync === 'lost') return t('无法确认任务结果', 'Task outcome unknown')
 }
 
 export interface TrackedJob {
@@ -62,6 +63,12 @@ export function useToolJob<R>(toolPath: string): ToolJob<R> {
   // Gate Start from the click, including while the server allocates an ID.
   const [starting, setStarting] = useState(false)
 
+  const clearFinished = useCallback(() => {
+    for (const [id, job] of Object.entries(jobs)) {
+      if (job.toolPath === toolPath && job.snapshot.state !== 'running') dismiss(id)
+    }
+  }, [jobs, toolPath, dismiss])
+
   const start = useCallback(
     async (startFn: () => Promise<JobStarted>): Promise<string | null> => {
       if (inFlight.current || snapshot?.state === 'running') return null
@@ -77,6 +84,8 @@ export function useToolJob<R>(toolPath: string): ToolJob<R> {
         setStarting(false)
         return null
       }
+      // An accepted write supersedes its preview even if no progress frame ever arrives.
+      clearFinished()
       track(id, toolPath)
         .catch((err: Error) => setError(err.message))
         .finally(() => {
@@ -85,16 +94,14 @@ export function useToolJob<R>(toolPath: string): ToolJob<R> {
         })
       return id
     },
-    [track, toolPath, snapshot?.state],
+    [track, toolPath, snapshot?.state, clearFinished],
   )
 
   const running = starting || (snapshot ? snapshot.state === 'running' : false)
   useToolBusy(running)
   const newTask = () => {
     if (running || inFlight.current) return
-    for (const [id, job] of Object.entries(jobs)) {
-      if (job.toolPath === toolPath && job.snapshot.state !== 'running') dismiss(id)
-    }
+    clearFinished()
     setError(null)
   }
   return { start, snapshot, running, error, setError, newTask }

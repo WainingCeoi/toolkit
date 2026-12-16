@@ -38,6 +38,9 @@ items. Check the final success and failure counts before using the output.
 - **照片图库精简** verifies the plan in a dry run first. Check the destination
   carefully before confirming. Writing scans the source again and can remove
   extra files in the destination. The dry run does not list those deletions.
+  If Toolkit loses the task record during a write, some files may already
+  have been copied or deleted. Check the destination and repeat the dry run
+  before syncing again.
 
 ## Additional apps
 

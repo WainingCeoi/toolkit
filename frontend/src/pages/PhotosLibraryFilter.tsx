@@ -87,6 +87,8 @@ function Report({ result }: { result: PhotoFilterResult }) {
   )
 }
 
+type Submission = PhotoFilterPayload & { id: string; dryRun: boolean }
+
 export default function PhotosLibraryFilter() {
   const { t, errorText } = useI18n()
   const [source, setSource] = useState('~/Pictures/Photos Library.photoslibrary')
@@ -96,10 +98,10 @@ export default function PhotosLibraryFilter() {
   const defaults = defaultRules(t)
   const rules = customRules ?? defaults
   const [confirm, setConfirm] = useState(false)
-  const [submitted, setSubmitted] = useState<{ id: string; payload: PhotoFilterPayload } | null>(null)
+  const [submitted, setSubmitted] = useState<Submission | null>(null)
   const { start, snapshot, running, error, newTask } = useToolJob<PhotoFilterResult>('/tools/photos-library-filter')
   const result = snapshot?.result
-  const task = submitted && snapshot?.id === submitted.id ? submitted.payload : null
+  const task = submitted?.id === snapshot?.id ? submitted : null
   const ready = source.trim() !== '' && dest.trim() !== '' && source.trim() !== dest.trim()
   const activeRules = rules.split('\n').filter(line => line.trim() && !line.trim().startsWith('#')).length
   const progress = snapshot && fileProgress(snapshot, t)
@@ -112,7 +114,7 @@ export default function PhotosLibraryFilter() {
     setConfirm(false)
     const payload = { source, dest, rules }
     const id = await start(() => api.photofilterDryRun(payload))
-    if (id) setSubmitted({ id, payload })
+    if (id) setSubmitted({ ...payload, id, dryRun: true })
   }
 
   async function writeLibrary() {
@@ -121,7 +123,7 @@ export default function PhotosLibraryFilter() {
     setConfirm(false)
     const payload = { source: result.source, dest: result.dest, rules: preview.rules }
     const id = await start(() => api.photofilterRun(payload))
-    if (id) setSubmitted({ id, payload })
+    if (id) setSubmitted({ ...payload, id, dryRun: false })
   }
 
   function edit() {
@@ -144,12 +146,18 @@ export default function PhotosLibraryFilter() {
             snapshot={snapshot}
             {...progress}
             {...(preview ? { status: 'waiting', title: reviewTitle, steps: drySteps(t), step: 2 } as const : {})}
-            stopHint={snapshot.progress?.phase.startsWith('dry-')
+            stopHint={(task?.dryRun ?? snapshot.progress?.phase.startsWith('dry-'))
               ? t('预演会中断，不写入目标图库。', 'Stopping the dry run leaves the destination unchanged.')
               : t('已经写入或清理的内容不会自动还原。请重新预演后同步并校验。', 'Writes and deletions will remain in effect. Repeat the dry run, sync and verify the copy.')}
             actions={!running && !result?.dry_run && <Button size="sm" onClick={edit}>{t('新建任务', 'New task')}</Button>}
           >
-            {task && running && <FileDetails title={t('图库位置', 'Library locations')} rows={[[t('源图库', 'Source library'), task.source], [t('精简副本', 'Filtered copy'), task.dest]]} />}
+            {snapshot.sync === 'lost' && task && !task.dryRun && (
+              <p className="note warn">{t('目标图库可能已有部分文件写入或删除。请先核对副本，再重新预演。',
+                'Some files may have been copied or deleted. Check the destination library before starting another dry run.')}</p>
+            )}
+            {task && (running || snapshot.sync === 'lost') && (
+              <FileDetails title={t('图库位置', 'Library locations')} rows={[[t('源图库', 'Source library'), task.source], [t('精简副本', 'Filtered copy'), task.dest]]} />
+            )}
             {result && <Report result={result} />}
             {preview ? (
               <>

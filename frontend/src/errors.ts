@@ -9,7 +9,7 @@ const messages = new Map([
   ['Source folder not found.', '找不到源目录，请检查路径。'],
   ['Folder not found — use an absolute path (e.g. ~/Movies).', '找不到目录，请使用绝对路径，例如 ~/Movies。'],
   ['Unknown job id.', '找不到此任务，请检查任务是否已过期。'],
-  ['This job is no longer available.', '任务记录已过期，请核对输出后再开始新任务。'],
+  ['This job is no longer available.', '无法获取任务记录，请核对输出后再重试。'],
   ['Unknown or expired artifact.', '文件不存在或已过期，请重新生成。'],
   ['The job service is shutting down.', '任务服务正在关闭。'],
   ['The job service is busy. Try again shortly.', '任务服务繁忙，请稍后重试。'],
