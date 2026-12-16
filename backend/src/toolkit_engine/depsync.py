@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import threading
 import tomllib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from glob import escape
 from pathlib import Path
@@ -40,6 +41,7 @@ _SKIP_DIRS = {
     "coverage",
     "htmlcov",
 }
+_MANIFEST_NAMES = ("pyproject.toml", "package.json", ".python-version")
 _MAX_MANIFESTS = 40
 _PATCH_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
@@ -196,40 +198,87 @@ def _pin_span(text: str) -> tuple[int, int] | None:
     return span
 
 
+def _skip_dir(name: str) -> bool:
+    return name.startswith(".") or name in _SKIP_DIRS
+
+
+def _tracked_manifests(folder: Path) -> Iterator[Path]:
+    """Read the index once, scoped to the selected part of the worktree."""
+    output = subprocess.check_output(
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--recurse-submodules",
+            "--",
+            *(f":(glob)**/{name}" for name in _MANIFEST_NAMES),
+        ],
+        cwd=folder,
+        stderr=subprocess.PIPE,
+    )
+    for entry in output.split(b"\0"):
+        if not entry:
+            continue
+        relative = Path(os.fsdecode(entry))
+        if any(_skip_dir(part) for part in relative.parts[:-1]):
+            continue
+        path = folder / relative
+        # An indexed path may be missing or lead through a local symlink.
+        if path.is_file() and path.resolve() == path:
+            yield path
+
+
+def _manifest_paths(base: Path) -> Iterator[Path]:
+    # A scan can start inside a checkout or span several sibling repositories.
+    inside_repo = any((parent / ".git").exists() for parent in base.parents)
+    for here, dirs, files in base.walk():
+        if (here == base and inside_repo) or ".git" in dirs or ".git" in files:
+            dirs.clear()
+            yield from _tracked_manifests(here)
+            continue
+        dirs[:] = [name for name in dirs if not _skip_dir(name)]
+        for name in _MANIFEST_NAMES:
+            if name in files:
+                yield here / name
+
+
 def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
-    """Every supported manifest under ``folder`` (heavy/hidden dirs pruned)."""
+    """Find upgrade targets, limiting Git checkouts to tracked files."""
     base, err = _validate_folder(folder)
     if err:
         return [], err
     base = base.resolve()  # git reports realpaths; a symlinked root must still match
+    try:
+        # An unmerged Git path can appear in the index more than once.
+        paths = sorted(set(_manifest_paths(base)), key=str)
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.decode(errors="replace").strip()
+        return [], f"❌ Could not list Git-tracked files: {detail}"
+    except OSError as exc:
+        return [], f"❌ Could not scan project files: {exc}"
     found: list[Manifest] = []
-    for dirpath, dirnames, filenames in os.walk(base):
-        dirnames[:] = [
-            d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")
-        ]
-        here = Path(dirpath)
-        if "pyproject.toml" in filenames and _is_uv_project(here / "pyproject.toml"):
-            p = here / "pyproject.toml"
-            workspace = find_uv_workspace(here)
-            found.append(Manifest(p, "uv", str(p.relative_to(base)), workspace))
-        if "package.json" in filenames:
-            path = here / "package.json"
+    for path in paths:
+        if path.name == "pyproject.toml" and _is_uv_project(path):
+            workspace = find_uv_workspace(path.parent)
+            found.append(Manifest(path, "uv", str(path.relative_to(base)), workspace))
+        elif path.name == "package.json":
             data = _read_package_json(path)
             if any(
                 isinstance(data.get(table), dict) and data[table]
                 for table in _NPM_TABLES
             ):
                 found.append(_js_manifest(path, base))
-        if ".python-version" in filenames:
-            path = here / ".python-version"
+        elif path.name == ".python-version":
             if path.is_symlink() or not path.is_file():
                 continue
             with contextlib.suppress(OSError, UnicodeError):
                 text = path.read_text(encoding="utf-8")
                 if _pin_span(text) is not None:
                     found.append(Manifest(path, "python", str(path.relative_to(base))))
-    found.sort(key=lambda m: m.rel)
-    return found[:_MAX_MANIFESTS], None
+        if len(found) == _MAX_MANIFESTS:
+            break
+    return found, None
 
 
 def manifest_lock_paths(manifest: Manifest) -> set[Path]:

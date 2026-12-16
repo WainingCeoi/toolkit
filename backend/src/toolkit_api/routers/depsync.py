@@ -71,10 +71,13 @@ def _exclusive_root(
             _busy_roots.difference_update(roots)
 
 
-_NO_MANIFESTS = "❌ No uv projects, pnpm projects, or exact .python-version pins found."
+_NO_MANIFESTS = (
+    "❌ No uv projects, pnpm projects, or exact .python-version pins found. "
+    "In Git repositories, only tracked manifests and pins are scanned."
+)
 _NOT_A_REPO = (
-    "❌ Not a git repository — uncheck “commit after applying” to write without "
-    "committing, or run `git init` there first."
+    "❌ A project is outside a Git repository. Uncheck “Commit after applying” "
+    "or initialize a repository, commit the project files, and scan again."
 )
 
 
@@ -254,9 +257,10 @@ def _run_projects(
 def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
     """Scan a project tree for uv and pnpm updates and exact Python pin patches.
 
-    Supply an absolute folder. The scan previews uv updates and refreshes
-    pnpm lockfiles. Review the job result, then pass its job_id as
-    scan_job_id to POST /deps/apply.
+    Supply an absolute folder. In Git repositories, the scan only targets
+    tracked manifests and pins. It previews uv updates and refreshes pnpm
+    lockfiles. Review the job result, then pass its job_id as scan_job_id
+    to POST /deps/apply.
     """
     manifests, err = depsync.find_manifests(req.folder)
     if err:

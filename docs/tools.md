@@ -46,6 +46,13 @@ and are saved to `backend/.env`; automatic runs keep the stopping point updated.
 
 ## Dependency Upgrader
 
+In Git repositories, **Scan** and **Apply** only target tracked
+`pyproject.toml`, `package.json`, and `.python-version` files. This skips
+folders ignored by `.gitignore` and other untracked projects. Files already
+tracked by Git stay eligible even if a later ignore rule matches them.
+Outside Git repositories, the tool scans the folder recursively. Uncheck
+**Commit after applying** to apply updates to those projects.
+
 Scan results are grouped by project, even when you scan just one project.
 Groups with proposed updates or scan errors open by default. Expand an
 up-to-date project to see the checked files grouped by directory. **Apply**
@@ -74,7 +81,7 @@ Temporary uv staging skips unreadable directories unrelated to resolution.
 Scanning refreshes pnpm lockfiles. To apply from the CLI or API, pass
 the reviewed scan's job ID as `scan_job_id` for the same folder.
 
-Scanning treats every `package.json` with a dependency table as a pnpm project.
+Each eligible `package.json` with a dependency table counts as a pnpm project.
 Only entries in `dependencies`, `devDependencies`, and
 `optionalDependencies` written as `1.2.3`, `^1.2.3`, `~1.2.3`, or `>=1.2.3`
 are upgraded. Anything else is left unchanged and is not listed, including
