@@ -34,7 +34,7 @@ export default function FolderField({
       const { path } = await api.pickFolder(value || startDir, packages)
       if (path) onChange(path)
     } catch (err) {
-      setError((err as Error).message || 'Could not open the folder picker.')
+      setError((err as Error).message || '无法打开目录选择器。')
     } finally {
       setBusy(false)
     }
@@ -53,7 +53,7 @@ export default function FolderField({
           spellCheck={false}
         />
         <Button onClick={browse} disabled={busy} loading={busy}>
-          <Icon name="folder" size={16} /> Browse
+          <Icon name="folder" size={16} /> 浏览
         </Button>
       </div>
       {error && (

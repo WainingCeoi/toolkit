@@ -120,14 +120,13 @@ const TERMINAL_STATES = new Set(['done', 'failed', 'cancelled'])
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 const POLL_INTERVAL_MS = 500
-// About a minute of unreachable server, given the backoff below.
-const MAX_POLL_FAILURES = 8
 const MAX_POLL_BACKOFF_MS = 15000
 
 // SSE fallback. No overall time budget (jobs run for up to half an hour); only a 404 is fatal.
 async function pollJob<R>(
   jobId: string,
   onSnapshot: (snapshot: Job<R>) => void,
+  onDisconnect: () => void,
 ): Promise<Job<R>> {
   let failures = 0
   let last: string | null = null
@@ -144,8 +143,9 @@ async function pollJob<R>(
       await sleep(POLL_INTERVAL_MS)
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) throw err
+      if (failures === 0) onDisconnect()
+      last = null
       failures += 1
-      if (failures >= MAX_POLL_FAILURES) throw err
       await sleep(Math.min(POLL_INTERVAL_MS * 2 ** failures, MAX_POLL_BACKOFF_MS))
     }
   }
@@ -154,6 +154,7 @@ async function pollJob<R>(
 export function followJob<R>(
   jobId: string,
   onSnapshot: (snapshot: Job<R>) => void,
+  onDisconnect: () => void,
 ): Promise<Job<R>> {
   return new Promise((resolve, reject) => {
     const es = new EventSource(`${BASE}/jobs/${jobId}/events`)
@@ -174,7 +175,7 @@ export function followJob<R>(
     es.onerror = () => {
       es.close()
       if (settled) return
-      pollJob<R>(jobId, onSnapshot)
+      pollJob<R>(jobId, onSnapshot, onDisconnect)
         .then(finish)
         .catch((err: Error) => {
           if (!settled) {

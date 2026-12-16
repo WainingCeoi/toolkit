@@ -51,14 +51,14 @@ function mount() {
 describe('workspace navigation', () => {
   it('preserves tool input when switching tabs and chooses a neighbour after close', async () => {
     const router = mount()
-    await screen.findByRole('link', { name: 'Cache Purge' })
     const url = 'https://example.test/page'
     fireEvent.change(screen.getByLabelText('Page URL'), { target: { value: url } })
-    fireEvent.click(screen.getByRole('link', { name: 'Cache Purge' }))
+    fireEvent.click(screen.getByRole('link', { name: '工具库' }))
+    fireEvent.click(await screen.findByRole('link', { name: /缓存清理/ }))
     await screen.findByRole('heading', { name: 'Cleanup test' })
-    fireEvent.click(screen.getByRole('navigation', { name: 'Open tools' }).querySelector('a')!)
+    fireEvent.click(screen.getByRole('navigation', { name: '已打开的工具' }).querySelector('a')!)
     expect((screen.getByLabelText('Page URL') as HTMLInputElement).value).toBe(url)
-    fireEvent.click(screen.getByRole('button', { name: 'Close Web Images to PDF' }))
+    fireEvent.click(screen.getByRole('button', { name: '关闭网页图片转 PDF' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/tools/cache-purge'))
     expect(screen.queryByLabelText('Page URL')).toBeNull()
   })
@@ -66,8 +66,8 @@ describe('workspace navigation', () => {
   it('holds a tab open while a capture is busy', async () => {
     mount()
     fireEvent.click(await screen.findByRole('button', { name: 'Begin capture' }))
-    expect((screen.getByRole('button', { name: 'Close Web Images to PDF' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '关闭网页图片转 PDF' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Finish capture' }))
-    expect((screen.getByRole('button', { name: 'Close Web Images to PDF' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: '关闭网页图片转 PDF' }) as HTMLButtonElement).disabled).toBe(false)
   })
 })

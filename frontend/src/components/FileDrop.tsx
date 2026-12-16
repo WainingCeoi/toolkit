@@ -1,19 +1,16 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import Icon from './Icon'
-
-function fmtSize(bytes: number): string {
-  if (bytes > 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`
-}
+import { formatBytes } from '../formatBytes'
 
 interface FileDropProps {
   accept?: string
   files: File[]
   onChange: (files: File[]) => void
   hint?: string
+  renderFile?: (file: File, size: string) => ReactNode
 }
 
-export default function FileDrop({ accept, files, onChange, hint }: FileDropProps) {
+export default function FileDrop({ accept, files, onChange, hint, renderFile }: FileDropProps) {
   const input = useRef<HTMLInputElement>(null)
   const [drag, setDrag] = useState(false)
 
@@ -31,7 +28,7 @@ export default function FileDrop({ accept, files, onChange, hint }: FileDropProp
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.current?.click() }
         }}
         role="button"
-        aria-label={hint || 'Choose files to upload'}
+        aria-label={hint || '选择要上传的文件'}
         tabIndex={0}
         onDragOver={(e) => {
           e.preventDefault()
@@ -45,8 +42,8 @@ export default function FileDrop({ accept, files, onChange, hint }: FileDropProp
         }}
       >
         <span className="upload-icon"><Icon name="upload" size={23} /></span>
-        <span>{hint || 'Drop files here or click to choose'}</span>
-        <span className="filedrop-caption">Choose files from your device</span>
+        <span>{hint || '拖放文件到此处，或点击选择'}</span>
+        {accept && <span className="filedrop-caption">{accept.split(',').join(' · ')}</span>}
         <input
           ref={input}
           type="file"
@@ -62,10 +59,8 @@ export default function FileDrop({ accept, files, onChange, hint }: FileDropProp
         <ul className="filelist">
           {files.map((f, i) => (
             <li key={`${f.name}-${i}`}>
-              <span>
-                {f.name} · {fmtSize(f.size)}
-              </span>
-              <button type="button" aria-label={`Remove ${f.name}`} onClick={() => onChange(files.filter((_, j) => j !== i))}>
+              {renderFile ? renderFile(f, formatBytes(f.size)) : <span>{f.name} · {formatBytes(f.size)}</span>}
+              <button type="button" aria-label={`移除 ${f.name}`} onClick={() => onChange(files.filter((_, j) => j !== i))}>
                 <Icon name="close" size={14} />
               </button>
             </li>

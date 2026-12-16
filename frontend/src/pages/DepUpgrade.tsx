@@ -1,19 +1,20 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { api } from '../api'
+import { useState, type CSSProperties } from 'react'
+import { ApiError, api } from '../api'
 import { useToolJob } from '../jobs'
+import { useToolActivity, useToolBusy } from '../toolHost'
+import { DEP_STEPS, fileProgress } from '../fileProgress'
 import FolderField from '../components/FolderField'
 import JobPanel from '../components/JobPanel'
+import ProgressPanel from '../components/ProgressPanel'
 import Button from '../components/Button'
 import ToolHeader from '../components/ToolHeader'
-import EmptyState from '../components/EmptyState'
-import Icon from '../components/Icon'
 import type { Bump, DepApplyResult, DepScanResult, ScanTarget } from '../types/api'
+import '../components/file-report.css'
 
 // Mirrors depsync.COMMIT_SUBJECT; keep them in sync.
 const DEFAULT_COMMIT_MESSAGE = 'chore(deps): update dependencies'
 
 const mono: CSSProperties = { font: '11px var(--mono)', color: 'var(--faint)' }
-const caption: CSSProperties = { fontSize: 12, color: 'var(--muted)', margin: '6px 0 0' }
 const change: CSSProperties = { font: '12px var(--mono)' }
 const badge: CSSProperties = {
   fontSize: 10,
@@ -31,9 +32,9 @@ function BumpTable({ bumps, compact = false }: { bumps: Bump[]; compact?: boolea
       <table className="table">
         <thead>
           <tr>
-            <th scope="col">Package or interpreter</th>
-            <th scope="col">Change</th>
-            {!compact && <th scope="col">Section</th>}
+            <th scope="col">依赖或解释器</th>
+            <th scope="col">版本变化</th>
+            {!compact && <th scope="col">所在分组</th>}
           </tr>
         </thead>
         <tbody>
@@ -43,7 +44,7 @@ function BumpTable({ bumps, compact = false }: { bumps: Bump[]; compact?: boolea
                 {b.name}
                 {b.major && (
                   <span style={{ color: 'var(--red-text)', fontWeight: 700, marginLeft: 6 }}>
-                    major
+                    主版本
                   </span>
                 )}
                 {compact && <small className="dep-apply-section">{b.table}</small>}
@@ -100,11 +101,11 @@ function CurrentTargets({ targets, showStatus }: { targets: ScanTarget[]; showSt
 
   return (
     <div className="dep-current-targets">
-      {showStatus && <strong>Up to date</strong>}
+      {showStatus && <strong>已是最新</strong>}
       <ul role="list">
         {[...directories].map(([directory, files]) => (
           <li key={directory}>
-            <strong>{directory || 'Root'}</strong>
+            <strong>{directory || '根目录'}</strong>
             {files.map(({ name, kind }) => (
               <span key={name}>{name} <small>{kind}</small></span>
             ))}
@@ -117,16 +118,15 @@ function CurrentTargets({ targets, showStatus }: { targets: ScanTarget[]; showSt
 
 function ProjectResult({ project, applied = false }: { project: ProjectScan; applied?: boolean }) {
   const files = project.details.length + project.current.length
-  const updateLabel = applied ? 'applied' : project.updates === 1 ? 'update' : 'updates'
   return (
     <details className="expander dep-project" open={project.details.length > 0}>
       <summary>
         <strong className="dep-project-name" title={project.root}>{project.name}</strong>
         <span className="dep-project-counts">
-          <span>{files} {files === 1 ? 'file' : 'files'}</span>
-          {project.updates > 0 && <span>{project.updates} {updateLabel}</span>}
-          {project.errors > 0 && <span className="dep-project-errors">{project.errors} {project.errors === 1 ? 'error' : 'errors'}</span>}
-          {project.details.length === 0 && <span className="dep-project-current">Up to date</span>}
+          <span>{files} 份清单</span>
+          {project.updates > 0 && <span>{applied ? '已应用' : '待更新'} {project.updates} 项</span>}
+          {project.errors > 0 && <span className="dep-project-errors">{project.errors} 处异常</span>}
+          {project.details.length === 0 && <span className="dep-project-current">已是最新</span>}
         </span>
       </summary>
       <div className="body">
@@ -146,33 +146,23 @@ function ProjectResult({ project, applied = false }: { project: ProjectScan; app
   )
 }
 
-function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanResult }) {
-  const summaryRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    summaryRef.current?.focus()
-  }, [])
 
-  const scannedFiles = new Map(scan.targets.map((target) => [target.rel, target]))
-  const applied = result.results.flatMap((target) => {
+function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanResult }) {
+  const scannedFiles = new Map(scan.targets.map(target => [target.rel, target]))
+  const applied = result.results.flatMap(target => {
     if (target.written <= 0 || target.error) return []
     const scanned = scannedFiles.get(target.rel)
     return [{ ...target, project: scanned?.project, project_rel: scanned?.project_rel }]
   })
-  const attention = result.results.filter((target) => target.error)
-  const total = result.written_total
-
+  const attention = result.results.filter(target => target.error)
   return (
     <>
-      <div className="action-summary" role="status" tabIndex={-1} ref={summaryRef}>
-        <strong>{total === 0 ? 'No upgrades applied' : `${total} version ${total === 1 ? 'change' : 'changes'} applied`}</strong>
-      </div>
-
       {attention.length > 0 && (
-        <details className="expander dep-apply-attention" open={total === 0}>
-          <summary>Needs attention · {attention.length} {attention.length === 1 ? 'file' : 'files'}</summary>
+        <details className="expander dep-apply-attention" open>
+          <summary>需要处理 · {attention.length} 份清单</summary>
           <div className="body">
             <ul className="dep-apply-items" role="list">
-              {attention.map((target) => (
+              {attention.map(target => (
                 <li key={target.rel}>
                   <strong>{target.rel}</strong>
                   <p className="dep-apply-error">{target.error}</p>
@@ -182,191 +172,173 @@ function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanRe
           </div>
         </details>
       )}
-
-      {groupProjects(scan.root, applied).map((project) => (
-        <ProjectResult key={project.root} project={project} applied />
-      ))}
-
       {result.commits.length > 0 && (
-        <details className="expander">
-          <summary>{result.commits.length} {result.commits.length === 1 ? 'commit' : 'commits'} created</summary>
+        <details className="expander" open>
+          <summary>Git 提交 · {result.commits.length} 条</summary>
           <div className="body">
             <ul className="dep-apply-items" role="list">
               {result.commits.map((commit, index) => (
                 <li key={`${commit.sha}:${index}`}>
                   {commit.sha && <strong><code>{commit.sha}</code></strong>}
-                  <p>{commit.files.join(', ')}</p>
+                  <p>{commit.files.join('、')}</p>
                 </li>
               ))}
             </ul>
           </div>
         </details>
       )}
+      {groupProjects(scan.root, applied).map(project => (
+        <ProjectResult key={project.root} project={project} applied />
+      ))}
     </>
   )
+}
+
+function applySummary(result: DepApplyResult) {
+  const errors = result.results.filter(target => target.error)
+  const rolledBack = errors.some(target => target.error?.endsWith('(rolled back)'))
+  const status = errors.length ? result.written_total ? 'partial' : 'failed' : 'done'
+  const title = `已应用 ${result.written_total} 项更新` + (errors.length ? `，${errors.length} 份清单异常` : '')
+  const detail = rolledBack ? 'Git 提交失败，已提交的内容保留，未提交的改动已回滚。'
+    : result.commits.length ? `已生成 ${result.commits.length} 条 Git 提交。`
+    : result.written_total ? '更改已写入工作区，未创建 Git 提交。' : '请检查本次处理结果。'
+  return { status, title, detail } as const
 }
 
 export default function DepUpgrade() {
   const [commitAfter, setCommitAfter] = useState(true)
   const [commitMessage, setCommitMessage] = useState(DEFAULT_COMMIT_MESSAGE)
-  const [submittedFolders, setSubmittedFolders] = useState<Record<string, string>>({})
   const [applying, setApplying] = useState(false)
-  const [appliedScan, setAppliedScan] = useState<{ result: DepApplyResult; scan: DepScanResult } | null>(null)
-  const [applyError, setApplyError] = useState<string | null>(null)
-
-  const { start, snapshot, running, error, setError } = useToolJob<DepScanResult>('/tools/dep-upgrade')
-
-  const completedScan = snapshot?.state === 'done' ? snapshot : null
-  const result = completedScan?.result ?? null
-
-  // null until the user edits it: an untouched field follows a scan restored after mount.
+  const [appliedScan, setAppliedScan] = useState<{ scan: DepScanResult; result: DepApplyResult } | null>(null)
+  const [applyError, setApplyError] = useState<{ message: string; stale: boolean } | null>(null)
   const [typedFolder, setTypedFolder] = useState<string | null>(null)
-  const folder = typedFolder ?? result?.root ?? ''
-
-  const targets = result?.targets ?? []
-  const totalBumps = result?.total_bumps ?? 0
-  // A job started with "~/..." belongs to that input as well as its expanded root.
-  const stale = completedScan !== null && folder !== completedScan.result.root
-    && folder !== submittedFolders[completedScan.id]
-  const canApply = totalBumps > 0 && !stale && !running && appliedScan == null
+  const [submitted, setSubmitted] = useState<{ id: string; folder: string } | null>(null)
+  const { start, snapshot, running, error, newTask } = useToolJob<DepScanResult>('/tools/dep-upgrade')
+  const scan = appliedScan?.scan ?? (snapshot?.state === 'done' ? snapshot.result : null)
+  const folder = typedFolder ?? scan?.root ?? ''
+  const applied = appliedScan?.result
+  const summary = applied && applySummary(applied)
+  const stale = applyError?.stale || (!applied && scan && folder !== scan.root
+    && !(submitted?.id === snapshot?.id && folder === submitted?.folder))
+  const canApply = Boolean(scan?.total_bumps && !stale && !running && !applying && !applied)
+  const title = applying ? '正在应用更新' : summary?.title ?? (stale ? '需要重新扫描' : '应用失败')
+  useToolBusy(applying)
+  useToolActivity(applying ? 'running' : summary?.status ?? (applyError || stale ? 'failed' : null), title, folder)
 
   async function runScan() {
-    setError(null)
-    setApplyError(null)
-    // Only once the job starts: a rejected scan must not retarget Apply.
     const id = await start(() => api.depsScan(folder))
-    if (id) {
-      setAppliedScan(null)
-      setSubmittedFolders((previous) => ({ ...previous, [id]: folder }))
-    }
+    if (id) setSubmitted({ id, folder })
   }
 
   async function runApply() {
-    if (completedScan === null || !canApply) return
+    if (!snapshot || !scan || !canApply) return
     setApplying(true)
     setApplyError(null)
     try {
-      const response = await api.depsApply(folder, commitAfter, commitMessage, completedScan.id)
-      setAppliedScan({ result: response, scan: completedScan.result })
+      const result = await api.depsApply(folder, commitAfter, commitMessage, snapshot.id)
+      setAppliedScan({ scan, result })
+      // Retire the consumed scan so reload cannot offer to apply it again.
+      newTask()
     } catch (err) {
-      setApplyError((err as Error).message)
+      setApplyError({
+        message: (err as Error).message,
+        stale: err instanceof ApiError && err.status === 409 && !err.message.includes('already running'),
+      })
     } finally {
       setApplying(false)
     }
   }
 
+  function reset() {
+    setTypedFolder(folder)
+    setApplyError(null)
+    setAppliedScan(null)
+    newTask()
+  }
+
+  const options = (
+    <div>
+      <label className="check">
+        <input type="checkbox" checked={commitAfter} onChange={e => setCommitAfter(e.target.checked)} />
+        应用后自动提交 Git 变更
+      </label>
+      {commitAfter && (
+        <div className="field">
+          <label htmlFor="dep-commit-message">提交信息</label>
+          <input
+            id="dep-commit-message"
+            className="control"
+            value={commitMessage}
+            onChange={e => setCommitMessage(e.target.value)}
+            placeholder={DEFAULT_COMMIT_MESSAGE}
+            spellCheck={false}
+          />
+          <p className="hint">每个仓库各自提交。留空将采用默认提交信息。</p>
+        </div>
+      )}
+    </div>
+  )
+  const restart = <Button size="sm" onClick={reset}>{scan && !applied ? '返回设置' : '新建任务'}</Button>
+
   return (
     <div>
       <ToolHeader slug="dep-upgrade" />
-      <p className="page-sub">
-        Review uv and pnpm package updates and Python patches, then apply them with an optional commit.
-      </p>
-
-      <div className="station">
-        <div>
-          <div className="panel">
-            <div className="step"><span className="n">01</span><span>Project &amp; scan</span></div>
-
-            <FolderField
-              label="Project folder"
-              value={folder}
-              onChange={setTypedFolder}
-              placeholder="/Users/you/my-monorepo"
-              startDir={folder}
+      <div className="file-workspace">
+        {running && !snapshot ? (
+          <ProgressPanel status="running" title="正在查找项目清单" steps={DEP_STEPS} step={0} detail={folder} />
+        ) : applying ? (
+          <ProgressPanel
+            status="running" title={title}
+            detail={commitAfter ? '写入变更并逐仓库提交，请保持窗口开启。' : '正在写入全部变更，不会自动提交。'}
+            steps={DEP_STEPS} step={2}
+          />
+        ) : applied && scan && summary ? (
+          <>
+            <ProgressPanel {...summary} actions={restart} />
+            <ApplyReport result={applied} scan={scan} />
+          </>
+        ) : snapshot ? (
+          <>
+            <JobPanel
+              snapshot={snapshot}
+              {...fileProgress(snapshot)}
+              stopHint="停止后不会返回部分结果。已刷新的 pnpm 锁文件可能保留。"
+              actions={!running && restart}
             />
-
-            <div className="action-summary">
-              <strong>uv lockfiles update on Apply</strong>
-              <p>The scan previews uv upgrades, refreshes pnpm lockfiles, and checks exact Python pins for newer patches.</p>
-            </div>
-
-            <Button
-              variant="primary"
-              onClick={runScan}
-              loading={running}
-              disabled={!folder.trim() || running || applying}
-            >
-              <Icon name="search" size={17} /> Scan for updates
-            </Button>
-            {!folder.trim() && <p className="hint">Choose a folder containing pyproject.toml, package.json, or .python-version.</p>}
-            {error && <div className="note error">{error}</div>}
-          </div>
-
-          <div className="panel">
-            <div className="step"><span className="n">02</span><span>Apply options</span></div>
-
-            <label className="check" style={{ margin: '12px 0 8px' }}>
-              <input
-                type="checkbox"
-                checked={commitAfter}
-                onChange={(e) => setCommitAfter(e.target.checked)}
-              />
-              Commit after applying
-            </label>
-
-            <div className="field">
-              <label htmlFor="dep-commit-message">Commit message</label>
-              <input
-                id="dep-commit-message"
-                className="control"
-                value={commitMessage}
-                onChange={(e) => setCommitMessage(e.target.value)}
-                placeholder={DEFAULT_COMMIT_MESSAGE}
-                disabled={!commitAfter}
-                spellCheck={false}
-              />
-              <p style={caption}>
-                One commit covers the updated files in each repository. Blank
-                falls back to “{DEFAULT_COMMIT_MESSAGE}”.
-              </p>
-            </div>
-
-            <p className="hint">Review major package updates for compatibility. After updating a Python pin, use your version manager to install the new version.</p>
-          </div>
-        </div>
-
-        <div className="panel result-panel">
-          <div className="step"><span className="n">03</span><span>{appliedScan ? 'Apply result' : 'Review & apply'}</span></div>
-
-          {!snapshot && !appliedScan && (
-            <EmptyState icon="package" title="Updates appear here">Scan a project to compare current and proposed package versions and Python pins.</EmptyState>
-          )}
-
-          {appliedScan ? (
-            <ApplyReport {...appliedScan} />
-          ) : stale ? (
-            <div className="note warn">Folder changed since this scan — re-scan before applying.</div>
-          ) : (
-            <JobPanel snapshot={snapshot}>
-              {result && <div className="metrics">
-                <div className="metric"><span className="v">{targets.length}</span><span className="k">Files scanned</span></div>
-                <div className={totalBumps > 0 ? 'metric' : 'metric ok'}><span className="v">{totalBumps}</span><span className="k">Proposed updates</span></div>
-              </div>}
-              {result && targets.length === 0 && (
-                <div className="note info">
-                  No uv manifests, pnpm manifests, or .python-version pins found under that folder.
+            {stale ? (
+              <div className="note warn">扫描结果已过期或目录已更改，请返回设置重新扫描。</div>
+            ) : scan && (
+              <>
+                <p className="file-message">项目目录 · {scan.root}</p>
+                <div>
+                  {groupProjects(scan.root, scan.targets).map(project => (
+                    <ProjectResult key={project.root} project={project} />
+                  ))}
                 </div>
-              )}
-
-              {completedScan && result && groupProjects(result.root, result.targets).map((project) => (
-                <ProjectResult key={`${completedScan.id}:${project.root}`} project={project} />
-              ))}
-
-              {result && totalBumps > 0 && (
-                <Button
-                  variant="primary"
-                  onClick={runApply}
-                  loading={applying}
-                  disabled={!canApply}
-                  style={{ marginTop: 14 }}
-                >
-                  <Icon name="check" size={17} /> Apply {totalBumps} upgrade(s){commitAfter ? ' & commit' : ''}
-                </Button>
-              )}
-            </JobPanel>
-          )}
-          {applyError && <div className="note error">{applyError}</div>}
-        </div>
+                {scan.total_bumps > 0 && <>
+                  <p className="file-message">请确认主版本更新的兼容性。更新 Python 版本后，需要用版本管理器安装对应版本。</p>
+                  {options}
+                  <div className="row">
+                    <Button variant="primary" onClick={runApply} disabled={!canApply}>
+                      应用 {scan.total_bumps} 项更新{commitAfter && '并提交'}
+                    </Button>
+                  </div>
+                </>}
+              </>
+            )}
+            {applyError && <div className="note error" role="alert">{applyError.message}</div>}
+          </>
+        ) : (
+          <>
+            <FolderField label="项目目录" value={folder} onChange={setTypedFolder} placeholder="~/Projects" startDir={folder} />
+            <p className="file-message">扫描 uv、pnpm 和 .python-version 中的精确版本。扫描会刷新 pnpm 锁文件，uv 锁文件仅在应用更新时写入。</p>
+            {options}
+            <div className="row">
+              <Button variant="primary" onClick={runScan} loading={running} disabled={!folder.trim() || running}>扫描依赖</Button>
+            </div>
+          </>
+        )}
+        {error && <div className="note error" role="alert">{error}</div>}
       </div>
     </div>
   )

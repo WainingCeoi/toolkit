@@ -31,8 +31,17 @@ both services.
 After preparing the checkout, run `make test` to run both test suites in
 parallel, followed by the remaining checks and the frontend build.
 
-Choose a tool from the sidebar, or press **/** to search. Open tools appear as
-tabs along the bottom, so you can switch tools while a task is running.
+In the desktop window, start from **工作台** or open **工具库** for all enabled
+tools. Press **/** to search by Chinese or English name. The sidebar lists
+open tools under **已打开**. New tools appear at the end. Switching tools keeps
+their positions and form entries intact. Reloading the tab restores the list
+in most recently used order.
+
+Use **任务中心** to see the current or latest task for each tool. Choose
+**进行中** for running tasks, **等你操作** for tasks that need your input, or
+**已结束** for results. Open a row to continue or check a failure. Keep the tab
+and service open. After a reload the tab can reconnect to server jobs while
+their records remain available. Local forms and confirmation steps can reset.
 
 See the [tool guide](tools.md) for additional apps and the
 [development guide](development.md) for command options.

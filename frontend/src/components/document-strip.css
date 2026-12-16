@@ -1,0 +1,6 @@
+.doc-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(10px,1fr)); grid-auto-rows: 7px; gap: 4px; }
+.doc-strip > span { background: color-mix(in srgb, var(--muted) 16%, transparent); border-radius: 3px; }
+.doc-strip [data-status="passed"] { background: color-mix(in srgb, var(--blue) 42%, transparent); }
+.doc-strip [data-status="running"] { background: var(--blue); }
+.doc-strip [data-status="failed"] { background: var(--red-text); }
+.task-overview .doc-strip { grid-auto-rows: 4px; gap: 3px; max-width: 220px; width: 100%; }

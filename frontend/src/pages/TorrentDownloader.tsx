@@ -1,18 +1,20 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
-import { useToolActive, useToolBusy } from '../toolHost'
+import { formatBytes } from '../formatBytes'
+import { useToolActive, useToolActivity, useToolBusy } from '../toolHost'
 import Button from '../components/Button'
 import CodeBox from '../components/CodeBox'
 import FileDrop from '../components/FileDrop'
 import FolderField from '../components/FolderField'
 import ToolHeader from '../components/ToolHeader'
-import EmptyState from '../components/EmptyState'
+import ProgressPanel, { StatusIcon } from '../components/ProgressPanel'
+import ToolIcon from '../components/ToolIcon'
+import './links.css'
 import Icon from '../components/Icon'
 import {
   CATEGORIES,
   DEFAULT_SAVE_DIR,
   addTorrent,
-  formatBytes,
   magnetLink,
   parseMagnetLines,
   retryableSend,
@@ -30,6 +32,8 @@ import type {
   TorrentStatus,
 } from '../types/api'
 
+const labels = new Map(CATEGORIES.map(({ key, label }) => [key, label]))
+const steps = ['获取文件列表', '选择文件', '交给 BitComet']
 const NO_SELECTION: ReadonlySet<number> = new Set()
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const errMsg = (e: unknown, fallback: string) => (e as Error).message || fallback
@@ -43,10 +47,43 @@ const SEND_WINDOW = 10
 // Magnets fetching in BitComet at once; the rest of a paste is held here until a slot frees.
 const RESOLVE_WINDOW = 10
 
+type SendStage = '排队发送' | '发送中' | '等待重试'
+
+interface Incoming {
+  id: number
+  label: string
+  queued: boolean
+}
+
+interface Receipt {
+  name: string
+  files: number
+  device: string
+}
+
+interface Retry {
+  count: number
+  resume: number
+  attempt: number
+}
+
+function RetryCountdown({ retry }: { retry: Retry }) {
+  const visible = useToolActive()
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!visible) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [visible])
+  const seconds = Math.max(0, Math.ceil((retry.resume - now) / 1000))
+  return <>{retry.count} 项发送超时，{seconds} 秒后进行第 {retry.attempt} / {SEND_PASSES} 次尝试。</>
+}
+
 interface Failure {
+  hash?: string
   id: string
   magnet: string | null
-  reason: string | null
+  reason: string
 }
 
 interface DeviceForm {
@@ -84,7 +121,7 @@ const FileList = memo(function FileList({
           />
           {/* Middle-truncated: the tail carries the extension and episode tag. */}
           <span className="tor-path">{truncateMiddle(file.path, 56)}</span>
-          <span className="tor-cat">{file.category}</span>
+          <span className="tor-cat">{labels.get(file.category) ?? file.category}</span>
           <span className="tor-size">{formatBytes(file.size)}</span>
         </label>
       ))}
@@ -106,7 +143,10 @@ export default function TorrentDownloader() {
   const [magnets, setMagnets] = useState('')
   const [pendingFiles, setPendingFiles] = useState<File[]>([])
   const [staging, setStaging] = useState(false)
-  const [heldCount, setHeldCount] = useState(0)
+  const [incoming, setIncoming] = useState<Incoming[]>([])
+  const [adding, setAdding] = useState(false)
+  const [discarding, setDiscarding] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
 
   const [categories, setCategories] = useState<Set<string>>(new Set(['video']))
   const [minMb, setMinMb] = useState(100)
@@ -121,16 +161,18 @@ export default function TorrentDownloader() {
     Map<string, { key: string; map: Map<number, boolean> }>
   >(new Map())
 
-  // The pasted magnet per infohash, handed back on failure; a ref since nothing renders it.
-  const sources = useRef<Map<string, string>>(new Map())
+  // Keep the original URI (including trackers) for the source icon and failure recovery.
+  const [sources, setSources] = useState<Map<string, string>>(new Map())
 
-  const [sentCount, setSentCount] = useState(0)
+  const [sent, setSent] = useState<Receipt[]>([])
   const [batching, setBatching] = useState(false)
-  const [sending, setSending] = useState<Set<string>>(new Set())
-  const [retryNote, setRetryNote] = useState<string | null>(null)
+  const [sending, setSending] = useState<Map<string, SendStage>>(new Map())
+  const [retry, setRetry] = useState<Retry | null>(null)
 
   // Resolving and sending live in this component, not the job registry; keep the tab open.
-  useToolBusy(staging || batching || resolvingHashes.size > 0)
+  const working = staging || batching || discarding || resolvingHashes.size > 0
+  const locked = working || resolved.length > 0
+  useToolBusy(working || testing || deviceBusy)
 
   // Keyed on tab visibility, not mount: keep-alive keeps this page mounted all session.
   const tabActive = useToolActive()
@@ -185,12 +227,12 @@ export default function TorrentDownloader() {
     if (seq === statusSeq.current) setStatus(next)
   }
 
-  function pushFailure(id: string, magnet: string | null = null, reason: string | null = null) {
-    setFailures((prev) => [...prev, { id, magnet, reason }])
+  function pushFailure(id: string, magnet: string | null, reason: string, hash?: string) {
+    setFailures((prev) => [...prev, { id, magnet, reason, hash }])
   }
 
   function magnetFor(infohash: string, name?: string | null): string {
-    return sources.current.get(infohash) ?? magnetLink(infohash, name)
+    return sources.get(infohash) ?? magnetLink(infohash, name)
   }
 
   function clearResolving(infohash: string) {
@@ -211,7 +253,7 @@ export default function TorrentDownloader() {
       setTested(null)
       await refreshStatus()
     } catch (e) {
-      setDeviceError(errMsg(e, 'Could not change the BitComet device.'))
+      setDeviceError(errMsg(e, '无法切换 BitComet 设备。'))
     } finally {
       setDeviceBusy(false)
     }
@@ -231,7 +273,7 @@ export default function TorrentDownloader() {
         }),
       )
     } catch (e) {
-      setTested({ ok: false, server: null, detail: errMsg(e, 'Test failed.'), save_folders: [] })
+      setTested({ ok: false, server: null, detail: errMsg(e, '连接测试失败。'), save_folders: [] })
     } finally {
       setTesting(false)
     }
@@ -268,7 +310,9 @@ export default function TorrentDownloader() {
   // --- RESOLVE ---
   // A ref so a retry pass sends the ticks as they are now, not as they were at click time.
   const liveSelection = useRef({ overrides, categories, minMb })
-  liveSelection.current = { overrides, categories, minMb }
+  useLayoutEffect(() => {
+    liveSelection.current = { overrides, categories, minMb }
+  }, [overrides, categories, minMb])
 
   function selectedFor(t: TorrentResolve): Set<number> {
     return selectionUnder(t, liveSelection.current)
@@ -283,7 +327,7 @@ export default function TorrentDownloader() {
   // Discard deletes the task in BitComet, so a poll crossing it 404s; that is not a failure.
   const discarded = useRef<Set<string>>(new Set())
 
-  async function pollUntilReady(infohash: string) {
+  async function pollUntilReady(infohash: string, magnet: string) {
     discarded.current.delete(infohash)
     for (;;) {
       await sleep(1500)
@@ -296,8 +340,9 @@ export default function TorrentDownloader() {
         clearResolving(infohash)
         pushFailure(
           infohash.slice(0, 12),
-          magnetFor(infohash),
-          errMsg(e, 'That magnet could not be resolved.'),
+          magnet,
+          errMsg(e, '磁链解析失败。'),
+          infohash,
         )
         return
       }
@@ -305,8 +350,9 @@ export default function TorrentDownloader() {
         clearResolving(infohash)
         pushFailure(
           next.name ?? infohash.slice(0, 12),
-          magnetFor(infohash, next.name),
-          'No metadata arrived in time — no peer answered for it.',
+          magnet,
+          '未收到可用的文件列表，请稍后重新解析磁链。',
+          infohash,
         )
         return
       }
@@ -318,57 +364,49 @@ export default function TorrentDownloader() {
     }
   }
 
-  async function stageMagnet(uri: string) {
-    try {
-      const out = await api.torrentResolveMagnet(uri, saveDir.trim())
-      sources.current.set(out.infohash, uri)
-      setResolved((prev) => addTorrent(prev, out))
-      if (!out.ready) {
-        setResolvingHashes((prev) => new Set(prev).add(out.infohash))
-        // Awaited: the window slot is held until the metadata lands, not until the add returns.
-        await pollUntilReady(out.infohash)
-      }
-    } catch (e) {
-      pushFailure(magnetLabel(uri), uri, errMsg(e, 'That magnet could not be staged.'))
-    }
-  }
-
-  async function stageFile(file: File) {
-    try {
-      const out = await api.torrentResolveFile(file, saveDir.trim())
-      setResolved((prev) => addTorrent(prev, out))
-    } catch (e) {
-      pushFailure(file.name, null, errMsg(e, 'That .torrent could not be read.'))
-    }
-  }
-
   async function resolveAll() {
-    const lines = parseMagnetLines(magnets)
-    const files = pendingFiles
-    if ((!lines.length && !files.length) || !saveDir.trim()) return
-    setFailures([])
+    const work = [
+      ...pendingFiles.map(file => ({ label: file.name, source: file })),
+      ...parseMagnetLines(magnets).map(uri => ({ label: magnetLabel(uri), source: uri })),
+    ].map((entry, id) => ({ ...entry, id }))
+    if (!work.length || !saveDir.trim()) return
+    if (!resolved.length) {
+      setSent([])
+      setFailures([])
+      setSources(new Map())
+    }
+    setAdding(false)
+    setPicking(false)
     setStaging(true)
     setMagnets('')
     setPendingFiles([])
-    // Files first: each frees its window slot in one round trip.
-    const work = [
-      ...files.map((file) => () => stageFile(file)),
-      ...lines.map((uri) => () => stageMagnet(uri)),
-    ]
-    let started = 0
+    setIncoming(work.map(({ id, label }) => ({ id, label, queued: true })))
+
     try {
-      await windowedRun(
-        work,
-        (job) => {
-          started += 1
-          setHeldCount(work.length - started)
-          return job()
-        },
-        RESOLVE_WINDOW,
-      )
+      await windowedRun(work, async ({ source, id, label }) => {
+        setIncoming(list => list.map(item => item.id === id ? { ...item, queued: false } : item))
+        let out: TorrentResolve
+        try {
+          out = typeof source === 'string'
+            ? await api.torrentResolveMagnet(source, saveDir.trim())
+            : await api.torrentResolveFile(source, saveDir.trim())
+        } catch (e) {
+          pushFailure(label, typeof source === 'string' ? source : null, errMsg(e, '无法获取文件列表。'))
+          return
+        } finally {
+          setIncoming(list => list.filter(item => item.id !== id))
+        }
+
+        if (typeof source === 'string') setSources(prev => new Map(prev).set(out.infohash, source))
+        setResolved(prev => addTorrent(prev, out))
+        if (!out.ready) {
+          setResolvingHashes(prev => new Set(prev).add(out.infohash))
+          // Keep the window slot occupied until BitComet has fetched the metadata.
+          await pollUntilReady(out.infohash, typeof source === 'string' ? source : magnetLink(out.infohash, out.name))
+        }
+      }, RESOLVE_WINDOW)
     } finally {
       setStaging(false)
-      setHeldCount(0)
     }
   }
 
@@ -389,13 +427,18 @@ export default function TorrentDownloader() {
   async function sendOne(t: TorrentResolve, final: boolean): Promise<'ok' | 'retry' | 'failed'> {
     const selected = selectedFor(t)
     if (selected.size === 0) return 'ok'
-    setSending((prev) => new Set(prev).add(t.infohash))
+    setSending(prev => new Map(prev).set(t.infohash, '发送中'))
     try {
       await api.torrentSend({
         infohash: t.infohash,
         selected: [...selected].sort((a, b) => a - b),
       })
-      setSentCount((n) => n + 1)
+      const receipt = {
+        name: t.name ?? t.infohash.slice(0, 16),
+        files: selected.size,
+        device: active?.label ?? 'BitComet',
+      }
+      setSent(prev => [...prev, receipt])
       closeCard(t.infohash)
       return 'ok'
     } catch (e) {
@@ -403,13 +446,14 @@ export default function TorrentDownloader() {
       pushFailure(
         t.name ?? t.infohash.slice(0, 12),
         magnetFor(t.infohash, t.name),
-        errMsg(e, 'BitComet would not take it.'),
+        errMsg(e, 'BitComet 未接受此任务。'),
+        t.infohash,
       )
       // The row stays in the review list so a manual Send needs no re-pasting.
       return 'failed'
     } finally {
       setSending((prev) => {
-        const next = new Set(prev)
+        const next = new Map(prev)
         next.delete(t.infohash)
         return next
       })
@@ -418,50 +462,44 @@ export default function TorrentDownloader() {
 
   async function sendPass(queue: TorrentResolve[], final: boolean): Promise<TorrentResolve[]> {
     const again: TorrentResolve[] = []
-    let answered = 0
-    const narrate = queue.length > SEND_WINDOW
-    if (narrate) setRetryNote(`sending ${SEND_WINDOW} at a time — 0 of ${queue.length} answered`)
-    await windowedRun(
-      queue,
-      async (t) => {
-        if ((await sendOne(t, final)) === 'retry') again.push(t)
-        answered += 1
-        if (narrate) {
-          setRetryNote(`sending ${SEND_WINDOW} at a time — ${answered} of ${queue.length} answered`)
-        }
-      },
-      SEND_WINDOW,
-    )
+    setSending(new Map(queue.map(t => [t.infohash, '排队发送'])))
+    await windowedRun(queue, async t => {
+      if ((await sendOne(t, final)) === 'retry') {
+        again.push(t)
+        setSending(prev => new Map(prev).set(t.infohash, '等待重试'))
+      }
+    }, SEND_WINDOW)
     return again
   }
 
   // A timed-out send usually landed anyway; send is idempotent, so retry passes are safe.
   async function sendBatch(targets: TorrentResolve[]) {
     setBatching(true)
+    setConfirmDiscard(false)
     try {
       let queue = targets.filter((t) => t.ready && selectedFor(t).size > 0)
+      const hashes = new Set(queue.map(t => t.infohash))
+      setFailures(prev => prev.filter(f => !f.hash || !hashes.has(f.hash)))
       for (let pass = 0; pass < SEND_PASSES && queue.length > 0; pass++) {
         const final = pass === SEND_PASSES - 1
         queue = await sendPass(queue, final)
         if (queue.length > 0 && !final) {
           const wait = RETRY_WAITS_MS[pass] ?? 15_000
-          setRetryNote(
-            `${queue.length} timed out — BitComet is busy, retrying in ${wait / 1000}s ` +
-              `(pass ${pass + 2} of ${SEND_PASSES})`,
-          )
+          setRetry({ resume: Date.now() + wait, count: queue.length, attempt: pass + 2 })
           await sleep(wait)
-          setRetryNote(`retrying ${queue.length}…`)
+          setRetry(null)
         }
       }
     } finally {
+      setSending(new Map())
       setBatching(false)
-      setRetryNote(null)
+      setRetry(null)
     }
   }
 
   // A staged magnet already runs in BitComet; closing the card alone would leave it downloading.
   async function discardOne(t: TorrentResolve) {
-    discarded.current.add(t.infohash)
+    if (!t.ready) discarded.current.add(t.infohash)
     clearResolving(t.infohash)
     closeCard(t.infohash)
     try {
@@ -470,8 +508,18 @@ export default function TorrentDownloader() {
       pushFailure(
         t.name ?? t.infohash.slice(0, 12),
         magnetFor(t.infohash, t.name),
-        errMsg(e, 'BitComet would not drop it.'),
+        errMsg(e, 'BitComet 未能丢弃此任务。'),
       )
+    }
+  }
+
+  async function discard(targets: TorrentResolve[]) {
+    setConfirmDiscard(false)
+    setDiscarding(true)
+    try {
+      await windowedRun(targets, discardOne, SEND_WINDOW)
+    } finally {
+      setDiscarding(false)
     }
   }
 
@@ -527,465 +575,403 @@ export default function TorrentDownloader() {
   const folders = status?.save_folders ?? []
   const copyableFailures = failures.filter((f) => f.magnet !== null)
 
+
+  const hasBatch = working || resolved.length > 0 || failures.length > 0 || sent.length > 0
+  const queued = incoming.filter(item => item.queued).length
+  const fetching = resolvingHashes.size + incoming.length - queued
+  const failedHashes = new Set(failures.map(f => f.hash))
+  const ready = resolved.filter(t => t.ready && !failedHashes.has(t.infohash))
+  const toSend = ready.filter(t => selections.get(t.infohash)?.size).length
+  const toChoose = ready.length - toSend
+  const showInputs = !hasBatch || adding
+  const taskStatus = !hasBatch ? null : working ? 'running'
+    : failures.length ? (ready.length || sent.length ? 'partial' : 'failed')
+    : resolved.length ? 'waiting' : 'done'
+  const title = discarding ? '正在丢弃未发送的任务'
+    : batching ? (retry ? '等待重试' : `正在发送至 BitComet · ${sending.size} 项待处理`)
+    : staging ? `获取文件列表 · ${fetching} 项处理中` + (queued ? `，${queued} 项排队` : '')
+    : [
+      sent.length && `${sent.length} 项已交给 BitComet`,
+      toSend && `${toSend} 项待发送`,
+      toChoose && `${toChoose} 项待选文件`,
+      failures.length && `${failures.length} 项失败`,
+    ].filter(Boolean).join('，') || '等待选择文件'
+  const detail = discarding ? '已交给 BitComet 的任务将继续下载。'
+    : retry ? <RetryCountdown key={retry.attempt} retry={retry} />
+    : batching ? `每次最多同时发送 ${SEND_WINDOW} 项。后续下载进度请在 BitComet 中查看。`
+    : staging ? `每次最多同时获取 ${RESOLVE_WINDOW} 项。磁链可能已经开始下载。`
+    : failures.length ? '请核对失败原因。未发送的任务可以重新选择文件或丢弃。'
+    : resolved.length ? '展开任务勾选文件。获取文件列表时，BitComet 可能已开始下载磁链。'
+    : '请在 BitComet 中查看下载进度和保存位置。'
+  useToolActivity(taskStatus, title, active?.label ?? 'BitComet')
+
   return (
     <div>
       <ToolHeader slug="torrent-downloader" />
-      <p className="page-sub">
-        Add magnets or torrent files, select what to keep, and hand the download
-        to BitComet on this machine or another device on your network.
-      </p>
-
-      <div className="tor-device">
-        <span className={`lamp${status?.running ? '' : ' off'}`}>
-          <i />
-        </span>
-        <span className="grow" style={{ minWidth: 0 }}>
-          <span className="tor-device-name">
-            {active?.label ?? 'BitComet'}
-            {status?.server && (
-              <span className="tor-device-url"> · {status.server}</span>
-            )}
-          </span>
-          <br />
-          <span className="tor-device-url">{status?.url ?? 'not connected'}</span>
-        </span>
-        <Button size="sm" onClick={() => setPicking((p) => !p)}>
-          {picking ? 'Done' : 'Change device'}
-        </Button>
-        {status?.url && (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => window.open(status.url!, '_blank', 'noopener')}
-          >
-            <Icon name="monitor" size={15} /> Open
-          </Button>
+      <div className="links-stack">
+        {taskStatus && (
+          <ProgressPanel status={taskStatus} title={title} detail={detail}
+            steps={staging || batching || resolved.length ? steps : undefined}
+            step={batching ? 2 : staging ? 0 : 1}
+            actions={!working && (
+              <Button size="sm" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+                {adding ? '收起输入' : locked ? '继续添加' : '新建任务'}
+              </Button>
+            )} />
         )}
-      </div>
-
-      {picking && (
-        <div className="panel">
-          <div className="step"><Icon name="monitor" size={16} /><span>Download device</span></div>
-          <p style={{ color: 'var(--muted)', fontSize: 13, margin: '0 0 10px' }}>
-            BitComet's Remote Access answers on the network, so a torrent can go to another
-            machine on this Wi-Fi — the one with the disk space, or the one that stays awake.
-            It needs that machine's own Web UI username and password.
-          </p>
-
-          <div className="tor-device-list">
-            {devices?.devices.map((device) => (
-              <label
-                key={device.id}
-                className={`tor-device-row${device.id === devices.active ? ' active' : ''}`}
-              >
-                <input
-                  type="radio"
-                  name="bitcomet-device"
-                  checked={device.id === devices.active}
-                  disabled={deviceBusy}
-                  onChange={() => void applyDevices(() => api.torrentDeviceSelect(device.id))}
-                />
-                <span className="grow" style={{ minWidth: 0 }}>
-                  <span className="tor-device-name">{device.label}</span>
-                  <br />
-                  <span className="tor-device-url">
-                    {device.is_local ? 'this machine · read from BitComet’s own settings' : device.url}
-                  </span>
-                </span>
-                {!device.is_local && (
-                  <>
-                    <Button size="sm" variant="ghost" onClick={() => editDevice(device)}>
-                      Edit
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={deviceBusy}
-                      onClick={() => void applyDevices(() => api.torrentDeviceRemove(device.id))}
-                    >
-                      Forget
-                    </Button>
-                  </>
-                )}
-              </label>
-            ))}
+        <div className="row">
+          <ToolIcon slug="torrent-downloader" size={32} />
+          <div className="grow">
+            <strong>{active?.label ?? 'BitComet'}</strong>
+            <small>{!status ? '正在连接…' : status.running ? '已连接' : '未连接'}{status?.url && ` · ${status.url}`}</small>
           </div>
-
-          {form === null ? (
-            <Button size="sm" onClick={() => setForm({ ...BLANK_DEVICE })}>
-              Add a device
-            </Button>
+          {locked ? (
+            <span className="hint">{saveDir}</span>
           ) : (
-            <div className="tor-form">
-              <div className="step">{form.id === null ? 'Add a device' : 'Edit device'}</div>
-              <div className="field">
-                <label htmlFor="dev-url">Address</label>
-                <input
-                  id="dev-url"
-                  className="control"
-                  value={form.url}
-                  placeholder="192.168.1.50:19377"
-                  spellCheck={false}
-                  onChange={(e) => setForm({ ...form, url: e.target.value })}
-                />
-                <p className="hint">
-                  Host and port, or a full http:// address. Port 19377 is assumed if you leave
-                  it off.
-                </p>
-              </div>
-              <div className="row">
-                <div className="field grow">
-                  <label htmlFor="dev-user">Web UI username</label>
-                  <input
-                    id="dev-user"
-                    className="control"
-                    value={form.username}
-                    spellCheck={false}
-                    autoComplete="off"
-                    onChange={(e) => setForm({ ...form, username: e.target.value })}
-                  />
-                </div>
-                <div className="field grow">
-                  <label htmlFor="dev-pass">Web UI password</label>
-                  <input
-                    id="dev-pass"
-                    className="control"
-                    type="password"
-                    value={form.password}
-                    autoComplete="new-password"
-                    placeholder={form.id === null ? '' : 'unchanged'}
-                    onChange={(e) => setForm({ ...form, password: e.target.value })}
-                  />
-                </div>
-              </div>
-              <div className="field">
-                <label htmlFor="dev-label">Name (optional)</label>
-                <input
-                  id="dev-label"
-                  className="control"
-                  value={form.label}
-                  placeholder="Basement NAS"
-                  onChange={(e) => setForm({ ...form, label: e.target.value })}
-                />
-              </div>
-
-              <div className="row">
-                <Button size="sm" loading={testing} disabled={!form.url} onClick={() => void testForm()}>
-                  Test connection
-                </Button>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  loading={deviceBusy}
-                  disabled={!form.url || !form.username}
-                  onClick={saveForm}
-                >
-                  {form.id === null ? 'Add & use' : 'Save'}
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => { setForm(null); setTested(null) }}>
-                  Cancel
-                </Button>
-              </div>
-
-              {tested && (
-                <div className={`note ${tested.ok ? 'ok' : 'error'}`}>
-                  {tested.ok ? (
-                    <>
-                      Reached {tested.server}.{' '}
-                      {tested.save_folders.length > 0
-                        ? `Download folders there: ${tested.save_folders.join(', ')}`
-                        : 'It has no download folder configured yet.'}
-                    </>
-                  ) : (
-                    tested.detail
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          {deviceError && <div className="note error">{deviceError}</div>}
-        </div>
-      )}
-
-      {bitcometDown && (
-        <div className="note error">
-          {status?.detail ?? 'BitComet is not answering. Start it and turn on Remote Access.'}
-        </div>
-      )}
-
-      <div className="station">
-        <div className="panel">
-          <div className="step"><span className="n">01</span><span>Add torrents</span></div>
-
-          <div className="field">
-            <label htmlFor="magnets">Magnet links</label>
-            <textarea
-              id="magnets"
-              className="control"
-              rows={4}
-              value={magnets}
-              placeholder={'magnet:?xt=urn:btih:…\none per line'}
-              onChange={(e) => setMagnets(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <span className="label">Or upload .torrent files</span>
-            <FileDrop
-              accept=".torrent,application/x-bittorrent"
-              files={pendingFiles}
-              onChange={setPendingFiles}
-              hint="Drop .torrent files here or click to choose"
-            />
-          </div>
-
-          <div className="row">
-            <Button
-              variant="primary"
-              loading={staging}
-              disabled={nothingToResolve || noDestination || bitcometDown || staging}
-              onClick={resolveAll}
-            >
-              <Icon name="search" size={16} /> Resolve
+            <Button size="sm" onClick={() => setPicking(!picking)} aria-expanded={picking}>
+              {picking ? '完成' : '切换设备'}
             </Button>
-            {resolvingHashes.size > 0 && (
-              <span className="hint" style={{ margin: 0 }}>
-                fetching metadata for {resolvingHashes.size} magnet
-                {resolvingHashes.size === 1 ? '' : 's'}…
-              </span>
-            )}
-            {heldCount > 0 && (
-              <span className="hint" style={{ margin: 0 }}>
-                {heldCount} queued · fetching up to {RESOLVE_WINDOW} at a time
-              </span>
-            )}
-          </div>
-          <p className="hint">
-            Magnets are added to BitComet while their metadata loads. Use Discard
-            in the review below to remove a staged task.
-          </p>
+          )}
+          {status?.url && (
+            <Button size="sm" variant="ghost" onClick={() => window.open(status.url!, '_blank', 'noopener')}>
+              <Icon name="monitor" size={15} /> 打开 BitComet
+            </Button>
+          )}
+          {bitcometDown && <Button size="sm" onClick={refreshStatus}>重新连接</Button>}
         </div>
-
-        <div className="panel">
-          <div className="step"><span className="n">02</span><span>Selection &amp; destination</span></div>
-
-          <div className="field">
-            <span className="label" id="torrent-types-label">File types to keep</span>
-            <div className="row" role="group" aria-labelledby="torrent-types-label">
-              {CATEGORIES.map((category) => (
-                <label key={category.key} className="check">
+        {picking && (
+          <div className="links-settings">
+            <h2>下载设备</h2>
+            <p className="hint">远程连接使用目标设备的 BitComet Web UI 用户名和密码。切换设备会影响所有客户端。</p>
+            <div className="tor-device-list">
+              {devices?.devices.map((device) => (
+                <label
+                  key={device.id}
+                  className={`tor-device-row${device.id === devices.active ? ' active' : ''}`}
+                >
                   <input
-                    type="checkbox"
-                    checked={categories.has(category.key)}
-                    onChange={() => toggleCategory(category.key)}
+                    type="radio"
+                    name="bitcomet-device"
+                    checked={device.id === devices.active}
+                    disabled={deviceBusy || testing}
+                    onChange={() => void applyDevices(() => api.torrentDeviceSelect(device.id))}
                   />
-                  {category.label}
+                  <span className="grow" style={{ minWidth: 0 }}>
+                    <span className="tor-device-name">{device.label}</span>
+                    <br />
+                    <span className="tor-device-url">
+                      {device.is_local ? '本机 · 从 BitComet 读取设置' : device.url}
+                    </span>
+                  </span>
+                  {!device.is_local && (
+                    <>
+                      <Button size="sm" variant="ghost" onClick={() => editDevice(device)}>
+                        编辑
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={deviceBusy || testing}
+                        onClick={() => void applyDevices(() => api.torrentDeviceRemove(device.id))}
+                      >
+                        移除
+                      </Button>
+                    </>
+                  )}
                 </label>
               ))}
             </div>
-          </div>
 
-          <div className="field">
-            <label htmlFor="minmb">Minimum size</label>
-            <div className="row">
-              <input
-                id="minmb"
-                type="number"
-                min={0}
-                className="control"
-                value={minMb}
-                onChange={(e) => setMinMb(Math.max(0, Number(e.target.value) || 0))}
-                style={{ width: 110 }}
-              />
-              <span style={{ color: 'var(--muted)', fontSize: 13 }}>MB</span>
-            </div>
-            <p className="hint">
-              Applies to video and audio only, so subtitles and small extras are never filtered
-              out by size.
-            </p>
-          </div>
+            {form === null ? (
+              <Button size="sm" onClick={() => setForm({ ...BLANK_DEVICE })}>
+                添加设备
+              </Button>
+            ) : (
+              <div className="tor-form">
+                <div className="tor-title">{form.id === null ? '添加设备' : '编辑设备'}</div>
+                <div className="field">
+                  <label htmlFor="dev-url">地址</label>
+                  <input
+                    id="dev-url"
+                    className="control"
+                    value={form.url}
+                    placeholder="192.168.1.50:19377"
+                    spellCheck={false}
+                    onChange={(e) => setForm({ ...form, url: e.target.value })}
+                  />
+                  <p className="hint">
+                    填写主机和端口或完整的 http:// 地址，默认端口为 19377。
+                  </p>
+                </div>
+                <div className="row">
+                  <div className="field grow">
+                    <label htmlFor="dev-user">Web UI 用户名</label>
+                    <input
+                      id="dev-user"
+                      className="control"
+                      value={form.username}
+                      spellCheck={false}
+                      autoComplete="off"
+                      onChange={(e) => setForm({ ...form, username: e.target.value })}
+                    />
+                  </div>
+                  <div className="field grow">
+                    <label htmlFor="dev-pass">Web UI 密码</label>
+                    <input
+                      id="dev-pass"
+                      className="control"
+                      type="password"
+                      value={form.password}
+                      autoComplete="new-password"
+                      placeholder={form.id === null ? '' : '留空保留原密码'}
+                      onChange={(e) => setForm({ ...form, password: e.target.value })}
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label htmlFor="dev-label">设备名称（可选）</label>
+                  <input
+                    id="dev-label"
+                    className="control"
+                    value={form.label}
+                    placeholder="客厅 NAS"
+                    onChange={(e) => setForm({ ...form, label: e.target.value })}
+                  />
+                </div>
 
-          {/* The folder picker browses this Mac, the wrong filesystem for a remote BitComet. */}
-          {remote ? (
-            <div className="field">
-              <label htmlFor="savedir">Save to (on {active?.label ?? 'that device'})</label>
-              <input
-                id="savedir"
-                className="control"
-                value={saveDir}
-                list="tor-remote-folders"
-                spellCheck={false}
-                placeholder={folders[0] ?? '/volume1/downloads'}
-                onChange={(e) => changeSaveDir(e.target.value)}
-              />
-              <datalist id="tor-remote-folders">
-                {folders.map((folder) => (
-                  <option key={folder} value={folder} />
-                ))}
-              </datalist>
-              <p className="hint">
-                {folders.length > 0
-                  ? `A folder on that machine — its own are ${folders.join(', ')}.`
-                  : 'A full path on that machine. It has no download folder configured yet.'}
-              </p>
-            </div>
-          ) : (
-            <FolderField label="Save to" value={saveDir} onChange={changeSaveDir} />
-          )}
-          <p className="hint">
-            Applied when you resolve. BitComet fixes a torrent's folder as it is added, so
-            changing this afterwards only affects the next one.
-          </p>
-          {noDestination && <div className="note info">Choose a destination folder.</div>}
-        </div>
-      </div>
+                <div className="row">
+                  <Button size="sm" loading={testing} disabled={!form.url || deviceBusy} onClick={() => void testForm()}>
+                    测试连接
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={deviceBusy}
+                    disabled={!form.url || !form.username || testing}
+                    onClick={saveForm}
+                  >
+                    {form.id === null ? '添加并启用' : '保存'}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => { setForm(null); setTested(null) }}>
+                    取消
+                  </Button>
+                </div>
 
-        <div className="panel torrent-review" style={{ marginTop: 22 }}>
-          <div className="row" style={{ marginBottom: 8 }}>
-            <div className="step grow" style={{ margin: 0 }}>
-              <span className="n">03</span><span>Review &amp; send{resolved.length > 0 ? ` · ${resolved.length} torrent${resolved.length === 1 ? '' : 's'}` : ''}</span>
-            </div>
-            {retryNote && (
-              <span className="hint" style={{ color: 'var(--amber-text)' }}>
-                {retryNote}
-              </span>
+                {tested && (
+                  <div className={`note ${tested.ok ? 'ok' : 'error'}`}>
+                    {tested.ok ? (
+                      <>
+                        已连接 {tested.server}。
+                        {tested.save_folders.length > 0
+                          ? `下载目录 · ${tested.save_folders.join(', ')}`
+                          : '该设备尚未设置下载目录。'}
+                      </>
+                    ) : (
+                      tested.detail
+                    )}
+                  </div>
+                )}
+              </div>
             )}
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={readyCount === 0 || batching}
-              loading={batching}
-              onClick={() => void sendBatch(resolved)}
-            >
-              <Icon name="download" size={16} /> Send all to BitComet
-            </Button>
+            {deviceError && <div className="note error">{deviceError}</div>}
           </div>
+        )}
 
-          {resolved.length === 0 && <EmptyState icon="download" title="Review before you send">
-            Resolve your torrents to see their contents. Your file filters preselect what to keep; you can adjust every selection here.
-          </EmptyState>}
+        {bitcometDown && (
+          <div className="note error">
+            {status?.detail ?? '无法连接 BitComet，请启动客户端并打开远程访问。'}
+          </div>
+        )}
 
-          <div className="tor-list">
-            {resolved.map((t) => {
+        {showInputs && (
+          <div>
+            {!locked && (
+              <>
+                {/* The folder picker browses this Mac, the wrong filesystem for a remote BitComet. */}
+                {remote ? (
+                  <div className="field">
+                    <label htmlFor="savedir">保存到（{active?.label ?? '远程设备'}）</label>
+                    <input
+                      id="savedir"
+                      className="control"
+                      value={saveDir}
+                      list="tor-remote-folders"
+                      spellCheck={false}
+                      placeholder={folders[0] ?? '/volume1/downloads'}
+                      onChange={(e) => changeSaveDir(e.target.value)}
+                    />
+                    <datalist id="tor-remote-folders">
+                      {folders.map((folder) => (
+                        <option key={folder} value={folder} />
+                      ))}
+                    </datalist>
+                    <p className="hint">
+                      {folders.length > 0
+                        ? `目标设备的下载目录 · ${folders.join('、')}`
+                        : '填写远程设备上的完整路径。'}
+                    </p>
+                  </div>
+                ) : (
+                  <FolderField label="保存到" value={saveDir} onChange={changeSaveDir} />
+                )}
+              </>
+            )}
+            <div className="links-columns">
+              <div className="field">
+                <label htmlFor="magnets">磁链</label>
+                <textarea id="magnets" className="control" rows={5} value={magnets}
+                  placeholder={'每行一条，自动去除重复链接\nmagnet:?xt=urn:btih:…'}
+                  onChange={e => setMagnets(e.target.value)} spellCheck={false} />
+              </div>
+              <div className="field">
+                <span className="label">种子文件</span>
+                <FileDrop accept=".torrent,application/x-bittorrent" files={pendingFiles}
+                  onChange={setPendingFiles} hint="拖放种子文件，或点击选择" />
+              </div>
+            </div>
+            <div className="row">
+              <Button variant="primary" loading={staging}
+                disabled={!status?.running || working || testing || deviceBusy || nothingToResolve || noDestination}
+                onClick={resolveAll}>获取文件列表</Button>
+              <span className="hint grow">{noDestination
+                ? '请先填写目标设备上的保存路径。'
+                : '添加后锁定保存目录。磁链可能直接开始下载，新种子文件默认暂停。'}</span>
+            </div>
+          </div>
+        )}
+
+        {(showInputs || resolved.length > 0) && (
+          <details className="expander">
+            <summary>默认勾选 · {[...categories].map(c => labels.get(c)).join('、') || '无'}
+              {(categories.has('video') || categories.has('audio')) && ` · 音视频 ≥ ${minMb} MB`}</summary>
+            <div className="body">
+              <div className="row" role="group" aria-label="文件类型">
+                {CATEGORIES.map(category => (
+                  <label key={category.key} className="check">
+                    <input type="checkbox" checked={categories.has(category.key)}
+                      onChange={() => toggleCategory(category.key)} disabled={batching} />
+                    {category.label}
+                  </label>
+                ))}
+              </div>
+              <div className="row">
+                <label htmlFor="minmb">音视频最小体积</label>
+                <input id="minmb" type="number" min={0} className="control links-number"
+                  disabled={batching} value={minMb} onChange={e => setMinMb(Math.max(0, Number(e.target.value) || 0))} />
+                <span>MB</span>
+              </div>
+              <p className="hint">最小体积只影响音视频。更改规则会重新计算所有未发送任务的勾选。</p>
+            </div>
+          </details>
+        )}
+
+        {(resolved.length > 0 || incoming.length > 0) && (
+          <section className="links-list">
+            <div className="row">
+              <h2 className="grow">任务列表</h2>
+              <Button size="sm" disabled={working} onClick={() => setConfirmDiscard(true)}>
+                丢弃未发送项
+              </Button>
+              <Button size="sm" variant="primary" disabled={!readyCount || batching || discarding || bitcometDown}
+                loading={batching} onClick={() => void sendBatch(resolved)}>发送 {readyCount} 项至 BitComet</Button>
+            </div>
+            {confirmDiscard && (
+              <div className="note warn row" role="alert">
+                <span className="grow">将丢弃 {resolved.length} 项未发送任务，已下载文件会保留。</span>
+                <Button size="sm" variant="danger" disabled={working} onClick={() => void discard(resolved)}>确认丢弃</Button>
+                <Button size="sm" onClick={() => setConfirmDiscard(false)}>取消</Button>
+              </div>
+            )}
+            {resolved.map(t => {
               const selected = selections.get(t.infohash) ?? NO_SELECTION
-              const bytes = t.files
-                .filter((f) => selected.has(f.index))
-                .reduce((sum, f) => sum + f.size, 0)
+              const bytes = t.files.reduce((sum, f) => sum + (selected.has(f.index) ? f.size : 0), 0)
               const fetching = resolvingHashes.has(t.infohash)
               const open = expanded.has(t.infohash)
               const name = t.name ?? t.infohash.slice(0, 16)
+              const stage = sending.get(t.infohash)
+              const failed = failedHashes.has(t.infohash)
+              const rowStatus = stage || fetching ? 'running' : failed || !t.ready ? 'failed' : 'waiting'
+              const rowLabel = stage || (fetching ? '获取文件列表' : !t.ready ? '解析失败' : failed ? '发送失败'
+                : selected.size > 0 ? '待发送' : '待选文件')
               return (
-                <div key={t.infohash} className={`tor-item${open ? ' open' : ''}`}>
-                  <div className="tor-head">
-                    <button
-                      type="button"
-                      className="tor-toggle"
-                      disabled={!t.ready}
-                      aria-expanded={open}
-                      aria-controls={`tor-body-${t.infohash}`}
-                      onClick={() => toggleExpanded(t.infohash)}
-                    >
-                      <span className="tor-chev" aria-hidden="true">
-                        {t.ready ? <Icon name="chevron" size={14} /> : '·'}
+                <div key={t.infohash}>
+                  <div className="links-row">
+                    <button type="button" className="tor-toggle" disabled={!t.ready} aria-expanded={open}
+                      aria-controls={open ? `tor-body-${t.infohash}` : undefined}
+                      onClick={() => toggleExpanded(t.infohash)}>
+                      <ToolIcon slug={sources.has(t.infohash) ? 'magnet-scraper' : 'torrent-downloader'} size={32} />
+                      <span className="grow">
+                        <strong title={name}>{truncateMiddle(name, 60)}</strong>
+                        {t.ready && <small>已选 {selected.size} / {t.files.length} 个文件 · {formatBytes(bytes)}</small>}
                       </span>
-                      <span className="tor-name" title={name}>
-                        {truncateMiddle(name, 60)}
-                      </span>
+                      {t.ready && <Icon name="chevron" size={14} />}
                     </button>
-
-                    {fetching ? (
-                      <span className="tor-meta">fetching metadata…</span>
-                    ) : (
-                      <span className={`tor-meta${selected.size === 0 ? ' none' : ''}`}>
-                        {selected.size} of {t.files.length} · {formatBytes(bytes)}
-                      </span>
+                    <span className={`tor-state status-${rowStatus}`}><StatusIcon status={rowStatus} />{rowLabel}</span>
+                    {t.ready && (
+                      <Button size="sm" disabled={!selected.size || batching || discarding || bitcometDown}
+                        onClick={() => void sendBatch([t])}>{failed ? '重新发送' : '发送此项'}</Button>
                     )}
-
-                    <span className="tor-actions">
-                      {!fetching && (
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          disabled={selected.size === 0 || batching}
-                          loading={sending.has(t.infohash)}
-                          onClick={() => void sendBatch([t])}
-                        >
-                          Send
-                        </Button>
-                      )}
-                      {/* Shown while fetching too: the only way to call off a running magnet. */}
-                      <Button size="sm" variant="ghost" onClick={() => void discardOne(t)}>
-                        Discard
-                      </Button>
-                    </span>
+                    <Button size="sm" variant="ghost" disabled={batching || discarding}
+                      onClick={() => void discard([t])}>丢弃</Button>
                   </div>
-
                   {open && t.ready && (
-                    <div className="tor-body" id={`tor-body-${t.infohash}`}>
-                      <div className="tor-bulk">
-                        <Button size="sm" variant="ghost" onClick={() => setAllFiles(t, true)}>
-                          All
-                        </Button>
-                        <Button size="sm" variant="ghost" onClick={() => setAllFiles(t, false)}>
-                          None
-                        </Button>
-                        <span className="hint" style={{ margin: 0 }}>
-                          Manual selections override the filters above.
-                        </span>
+                    <fieldset className="tor-body" disabled={batching || discarding} id={`tor-body-${t.infohash}`}>
+                      <div className="row">
+                        <Button size="sm" variant="ghost" onClick={() => setAllFiles(t, true)}>全选</Button>
+                        <Button size="sm" variant="ghost" onClick={() => setAllFiles(t, false)}>取消全选</Button>
+                        {!selected.size && <span className="hint">至少勾选一个文件才能发送。</span>}
                       </div>
                       <FileList torrent={t} selected={selected} onToggle={toggleFile} />
-                    </div>
-                  )}
-
-                  {selected.size === 0 && t.ready && (
-                    <div className="note warn" style={{ margin: '0 10px 10px' }}>
-                      Nothing selected — a torrent with everything deselected finishes instantly
-                      having downloaded nothing.
-                    </div>
+                    </fieldset>
                   )}
                 </div>
               )
             })}
-          </div>
-        </div>
+            {incoming.map(item => (
+              <div className="links-row" key={item.id}>
+                <span className="grow">{item.label}</span>
+                <span className="tor-state">
+                  <StatusIcon status={item.queued ? 'waiting' : 'running'} />
+                  {item.queued ? '排队中' : '获取文件列表'}
+                </span>
+              </div>
+            ))}
+          </section>
+        )}
 
-      {failures.length > 0 && (
-        <div className="panel">
-          <div className="row" style={{ marginBottom: 8 }}>
-            <div className="step grow" style={{ margin: 0 }}>
-              Failed · {failures.length}
+        {failures.length > 0 && (
+          <section className="links-list">
+            <div className="row">
+              <h2 className="grow">失败 · {failures.length} 项</h2>
+              <Button size="sm" variant="ghost" onClick={() => setFailures([])}>清空失败记录</Button>
             </div>
-            <Button size="sm" variant="ghost" onClick={() => setFailures([])}>
-              Clear
-            </Button>
-          </div>
-
-          {copyableFailures.length > 0 && (
-            <CodeBox text={copyableFailures.map((f) => f.magnet).join('\n')} />
-          )}
-          {failures.map((f, i) => (
-            <div key={`${f.id}-${i}`} className="note error" style={{ margin: '6px 0 0' }}>
-              {truncateMiddle(f.id, 60)}
-              {f.reason && ` — ${f.reason}`}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {sentCount > 0 && (
-        <div className="note ok" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span className="grow">
-            {sentCount} torrent{sentCount === 1 ? '' : 's'} handed to{' '}
-            {active?.label ?? 'BitComet'} — watch, pause and finish them in BitComet's own
-            window.
-          </span>
-          {status?.url && (
-            <Button size="sm" onClick={() => window.open(status.url!, '_blank', 'noopener')}>
-              Open BitComet
-            </Button>
-          )}
-        </div>
-      )}
+            {failures.map((f, i) => (
+              <div key={i} className="links-row">
+                <strong>{truncateMiddle(f.id, 60)}</strong>
+                <span>{f.reason}</span>
+              </div>
+            ))}
+            {copyableFailures.length > 0 && (
+              <div>
+                <h2>失败的磁链</h2>
+                <CodeBox text={copyableFailures.map(f => f.magnet).join('\n')} />
+              </div>
+            )}
+          </section>
+        )}
+        {sent.length > 0 && (
+          <section className="links-list">
+            <h2>已交给 BitComet · {sent.length} 项</h2>
+            {sent.map((receipt, i) => (
+              <div className="links-row" key={i}>
+                <StatusIcon status="done" />
+                <strong className="grow">{receipt.name}</strong>
+                <span>{receipt.device} · {receipt.files} 个文件</span>
+              </div>
+            ))}
+          </section>
+        )}
+      </div>
     </div>
   )
 }

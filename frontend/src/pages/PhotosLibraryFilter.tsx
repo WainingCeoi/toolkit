@@ -1,159 +1,79 @@
-import { useState, type CSSProperties } from 'react'
+import { useState } from 'react'
 import { api } from '../api'
 import { useToolJob } from '../jobs'
+import { useToolActivity } from '../toolHost'
+import { DRY_STEPS, fileProgress } from '../fileProgress'
 import FolderField from '../components/FolderField'
 import JobPanel from '../components/JobPanel'
-import CodeBox from '../components/CodeBox'
+import ProgressPanel from '../components/ProgressPanel'
 import Button from '../components/Button'
 import ToolHeader from '../components/ToolHeader'
-import EmptyState from '../components/EmptyState'
-import Icon from '../components/Icon'
-import { formatBytes } from '../torrent'
-import type { PhotoFilterResult } from '../types/api'
+import { FileDetails, FileErrors, FileList } from '../components/FileReport'
+import { formatBytes } from '../formatBytes'
+import type { PhotoFilterPayload, PhotoFilterResult } from '../types/api'
 
-// Mirrors photofilter.DEFAULT_RULES; this copy is what runs, so keep them in sync.
-const DEFAULT_RULES = `# Photos Library Filter rules (rsync-style)
-# Everything not listed here is kept. Do NOT exclude resources/renders/: it holds
-# the edit recipes (UUID.plist) and rendered edits that the database expects to
-# be present.
+// Keep these exclusions in sync with photofilter.DEFAULT_RULES.
+const DEFAULT_RULES = `# 未列出的文件均保留。请勿排除 resources/renders/，其中包含编辑记录和渲染结果。
 .DS_Store
-# search index (Spotlight + leo.sqlite): rebuilt by Photos
+# Photos 会重新构建搜索索引
 database/search/
-# runtime lock / WAL / SHM: the tool snapshots Photos.sqlite with the WAL folded in
+# 数据库快照已包含预写日志中的更改，不复制运行时文件
 database/*.lock
 database/*-wal
 database/*-shm
-# thumbnails and previews: pure cache, rebuilt by Photos (blank thumbs until then,
-# or Repair Library)
+# 缩略图和预览图需要 Photos 重新生成，必要时可修复图库
 resources/derivatives/
 resources/caches/
-# analysis caches (scene/face/knowledge graph): rebuilt by photoanalysisd
+# 场景和人脸等分析缓存将自动重建
 private/**/caches/
 `
 
-// A first run can delete tens of thousands of files; the count stays exact, the list is capped.
-const LIST_LIMIT = 200
-
-const caption: CSSProperties = { fontSize: 12, color: 'var(--muted)', margin: '6px 0 0' }
-const mono: CSSProperties = { font: '12px var(--mono)', color: 'var(--muted)', overflowWrap: 'anywhere' }
-const num: CSSProperties = { textAlign: 'right', whiteSpace: 'nowrap' }
-
-function ListExpander({ title, items }: { title: string; items: string[] }) {
-  if (items.length === 0) return null
-  const shown = items.slice(0, LIST_LIMIT)
-  return (
-    <details className="expander">
-      <summary>{title}</summary>
-      <div className="body">
-        <CodeBox text={shown.join('\n')} />
-        {items.length > shown.length && (
-          <p style={caption}>
-            Showing first {shown.length} of {items.length}.
-          </p>
-        )}
-      </div>
-    </details>
-  )
-}
-
 function Report({ result }: { result: PhotoFilterResult }) {
-  const { verify } = result
+  const { verify, dry_run: dry, snapshots, snapshotted } = result
+  const skipped = result.errors.some(error => error.startsWith('delete skipped:'))
   return (
-    <div>
-      <p style={{ ...mono, margin: '8px 0 0' }}>
-        {result.source} → {result.dest}
-        {result.dry_run ? ' (dry run, nothing written)' : ''} · {result.seconds}s
-      </p>
-
-      <div className="metrics">
-        <div className="metric">
-          <span className="v">{result.kept.files}</span>
-          <span className="k">kept · {formatBytes(result.kept.bytes)}</span>
+    <>
+      <FileDetails title="图库位置" rows={[
+        ['源图库', result.source],
+        ['精简副本', result.dest],
+      ]} />
+      <FileDetails title={dry ? '预演结果' : '执行结果'} rows={[
+        ['计划保留', `${result.kept.files} 个文件 · ${formatBytes(result.kept.bytes)}`],
+        ['计划排除', `${result.excluded.files} 个文件 · ${formatBytes(result.excluded.bytes)}`],
+        ['数据库快照', dry ? `计划创建 ${snapshots.length} 个` : `已创建 ${snapshotted} / ${snapshots.length} 个`],
+        ...(!dry ? [
+          ['同步文件', `复制 ${result.copied} 个 · 跳过 ${result.skipped} 个`],
+          ['目标清理', skipped ? '扫描不完整，已跳过' : `已清理 ${result.deleted.length} 项`],
+        ] as [string, string][] : []),
+        [dry ? '计划校验' : '副本校验', verify.ran
+          ? `${verify.problems.length ? '发现 ' + verify.problems.length + ' 个问题' : '通过'} · ${verify.assets} 个项目，${verify.edited} 个已编辑`
+          : '未完成校验'],
+      ]} />
+      <FileErrors title="处理错误" items={result.errors} />
+      <FileErrors title="校验问题" items={verify.problems} />
+      <details className="expander" open={dry}>
+        <summary>源图库排除项 · {result.rules.length} 条规则</summary>
+        <div className="body">
+          {result.rules.length ? (
+            <table className="table file-rules">
+              <thead><tr><th scope="col">规则</th><th scope="col">文件数</th><th scope="col">大小</th></tr></thead>
+              <tbody>
+                {result.rules.map(rule => (
+                  <tr key={rule.rule}><td>{rule.rule}</td><td>{rule.files}</td><td>{formatBytes(rule.bytes)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          ) : <p className="hint">未设排除规则，将同步所有内容。</p>}
+          {snapshots.length > 0 && <p className="hint">计划创建快照的数据库 · {snapshots.join('、')}</p>}
         </div>
-        <div className="metric">
-          <span className="v">{result.excluded.files}</span>
-          <span className="k">excluded · {formatBytes(result.excluded.bytes)}</span>
-        </div>
-        <div className="metric">
-          <span className="v">{result.snapshots.length}</span>
-          <span className="k">{result.dry_run ? 'databases to snapshot' : 'databases snapshotted'}</span>
-        </div>
-      </div>
-
-      {!result.dry_run && (
-        <div className="metrics">
-          <div className="metric ok">
-            <span className="v">{result.copied}</span>
-            <span className="k">copied</span>
-          </div>
-          <div className="metric">
-            <span className="v">{result.skipped}</span>
-            <span className="k">skipped · unchanged</span>
-          </div>
-          <div className={result.deleted.length > 0 ? 'metric bad' : 'metric'}>
-            <span className="v">{result.deleted.length}</span>
-            <span className="k">deleted</span>
-          </div>
-        </div>
+      </details>
+      {result.deleted.length > 0 && (
+        <details className="expander">
+          <summary>目标端已清理 {result.deleted.length} 项</summary>
+          <div className="body"><FileList title="已清理路径" paths={result.deleted} /></div>
+        </details>
       )}
-
-      {result.rules.length > 0 ? (
-        <div style={{ overflowX: 'auto' }}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th scope="col">Rule</th>
-                <th scope="col" style={num}>Files</th>
-                <th scope="col" style={num}>Size</th>
-              </tr>
-            </thead>
-            <tbody>
-              {result.rules.map((r) => (
-                <tr key={r.rule} style={r.files === 0 ? { opacity: 0.55 } : undefined}>
-                  <td>{r.rule}</td>
-                  <td style={num}>{r.files}</td>
-                  <td style={num}>{formatBytes(r.bytes)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <div className="note info">No rules — everything is mirrored.</div>
-      )}
-
-      {result.snapshots.length > 0 && (
-        <p style={caption}>
-          Snapshotted with the WAL folded in: {result.snapshots.join(', ')}
-        </p>
-      )}
-
-      <ListExpander title={`Deleted from the destination (${result.deleted.length})`} items={result.deleted} />
-
-      {result.errors.length > 0 && (
-        <>
-          <div className="note error">{result.errors.length} error(s) during the run.</div>
-          <ListExpander title={`Errors (${result.errors.length})`} items={result.errors} />
-        </>
-      )}
-
-      {!verify.ran ? (
-        <div className="note warn">Not verified — the run stopped before the check.</div>
-      ) : verify.problems.length === 0 ? (
-        <div className="note ok">
-          Verified {verify.assets} asset(s), {verify.edited} edited — every original and
-          edit recipe is {result.dry_run ? 'in the plan' : 'in the mirror'}.
-        </div>
-      ) : (
-        <>
-          <div className="note error">
-            {verify.problems.length} problem(s) across {verify.assets} asset(s),{' '}
-            {verify.edited} edited.
-          </div>
-          <ListExpander title={`Problems (${verify.problems.length})`} items={verify.problems} />
-        </>
-      )}
-    </div>
+    </>
   )
 }
 
@@ -161,145 +81,102 @@ export default function PhotosLibraryFilter() {
   const [source, setSource] = useState('~/Pictures/Photos Library.photoslibrary')
   const [dest, setDest] = useState('')
   const [rules, setRules] = useState(DEFAULT_RULES)
-  const [dryRun, setDryRun] = useState(true)
   const [confirm, setConfirm] = useState(false)
+  const [submitted, setSubmitted] = useState<{ id: string; payload: PhotoFilterPayload } | null>(null)
+  const { start, snapshot, running, error, newTask } = useToolJob<PhotoFilterResult>('/tools/photos-library-filter')
+  const result = snapshot?.result
+  const task = submitted && snapshot?.id === submitted.id ? submitted.payload : null
+  const ready = source.trim() !== '' && dest.trim() !== '' && source.trim() !== dest.trim()
+  const activeRules = rules.split('\n').filter(line => line.trim() && !line.trim().startsWith('#')).length
+  const progress = snapshot && fileProgress(snapshot)
+  const preview = progress?.status === 'done' && result?.dry_run && task
+  const reviewTitle = '预演通过 · 等你确认'
 
-  const { start, snapshot, running, error } = useToolJob<PhotoFilterResult>(
-    '/tools/photos-library-filter',
-  )
+  useToolActivity(preview && !running ? 'waiting' : null, reviewTitle, result?.dest)
 
-  const ready = source.trim() !== '' && dest.trim() !== ''
-  const activeRules = rules
-    .split('\n')
-    .filter((line) => line.trim() !== '' && !line.trim().startsWith('#')).length
-  const run = () => {
+  async function previewLibrary() {
+    setConfirm(false)
     const payload = { source, dest, rules }
-    return start(() => (dryRun ? api.photofilterDryRun(payload) : api.photofilterRun(payload)))
+    const id = await start(() => api.photofilterDryRun(payload))
+    if (id) setSubmitted({ id, payload })
   }
 
-  const result =
-    snapshot && (snapshot.state === 'done' || snapshot.state === 'cancelled')
-      ? snapshot.result
-      : null
+  async function writeLibrary() {
+    // The restored report has no exclusion text. Never substitute the form's defaults.
+    if (!preview || !result || !confirm || running) return
+    setConfirm(false)
+    const payload = { source: result.source, dest: result.dest, rules: preview.rules }
+    const id = await start(() => api.photofilterRun(payload))
+    if (id) setSubmitted({ id, payload })
+  }
+
+  function edit() {
+    setConfirm(false)
+    if (result) {
+      setSource(result.source)
+      setDest(result.dest)
+    }
+    newTask()
+  }
 
   return (
     <div>
       <ToolHeader slug="photos-library-filter" />
-      <p className="page-sub">
-        Create a lighter copy of your Photos library. Preserve originals, metadata,
-        and edits, then verify every asset. Preview the plan before writing the mirror.
-      </p>
-
-      <div className="station">
-        <div className="panel">
-          <div className="step"><span className="n">01</span><span>Set up the mirror</span></div>
-
-          <FolderField
-            label="Source library (read only)"
-            value={source}
-            onChange={(value) => { setSource(value); setConfirm(false) }}
-            placeholder="~/Pictures/Photos Library.photoslibrary"
-            startDir="~/Pictures"
-            packages
-          />
-          <FolderField
-            label="Destination library (the mirror)"
-            value={dest}
-            onChange={(value) => { setDest(value); setConfirm(false) }}
-            placeholder="~/Pictures/backup_filtered/Photos Library.photoslibrary"
-            startDir="~/Pictures"
-            packages
-          />
-          <p className="hint">Use a .photoslibrary destination outside the source. A new library is created if needed.</p>
-
-          <details className="expander">
-            <summary>
-              Exclude rules · {activeRules} active
-              {rules === DEFAULT_RULES ? '' : ' · edited'}
-            </summary>
-            <div className="body">
-              <textarea
-                aria-label="Exclude rules"
-                className="control"
-                rows={14}
-                value={rules}
-                onChange={(e) => { setRules(e.target.value); setConfirm(false) }}
-                spellCheck={false}
-                // One line per rule: a wrapped comment would read as a rule.
-                wrap="off"
-              />
-              <p style={caption}>
-                One rule per line. Trailing / = a directory and everything in it · leading / =
-                anchored to the library root · * and ? stay inside one path component · **
-                crosses components · # starts a comment.
-              </p>
-            </div>
-          </details>
-
-          <div className="step"><span className="n">02</span><span>Preview or write</span></div>
-          <div className="segmented" role="group" aria-label="Run mode">
-            <button
-              type="button"
-              className={`seg-opt${dryRun ? ' active' : ''}`}
-              aria-pressed={dryRun}
-              disabled={running}
-              onClick={() => { setDryRun(true); setConfirm(false) }}
-            >
-              <Icon name="search" size={16} /> Dry run
-            </button>
-            <button
-              type="button"
-              className={`seg-opt danger${dryRun ? '' : ' active'}`}
-              aria-pressed={!dryRun}
-              disabled={running}
-              onClick={() => { setDryRun(false); setConfirm(false) }}
-            >
-              <Icon name="photos" size={16} /> Mirror
-            </button>
-          </div>
-          <p style={{ ...caption, margin: '6px 0 10px' }}>
-            {dryRun
-              ? 'Plans and verifies only — nothing is written.'
-              : 'Writes the mirror: copies what changed, deletes what the plan no longer holds.'}
-          </p>
-
-          {!dryRun && <div className="note warn">Files already in the destination that are outside the plan will be deleted.</div>}
-          {!dryRun && (
-            <label className="check" style={{ margin: '0 0 10px' }}>
-              <input
-                type="checkbox"
-                checked={confirm}
-                onChange={(e) => setConfirm(e.target.checked)}
-              />
-              I understand the destination becomes a mirror: files in it that are not in the
-              plan are deleted.
-            </label>
-          )}
-
-          <Button
-            variant={dryRun ? 'primary' : 'danger'}
-            onClick={run}
-            loading={running}
-            disabled={!ready || running || (!dryRun && !confirm)}
+      <div className="file-workspace">
+        {running && snapshot?.state !== 'running' ? (
+          <ProgressPanel status="running" title={preview ? '正在提交写入任务' : '正在提交预演任务'} />
+        ) : snapshot && progress ? (
+          <JobPanel
+            snapshot={snapshot}
+            {...progress}
+            {...(preview ? { status: 'waiting', title: reviewTitle, steps: DRY_STEPS, step: 2 } as const : {})}
+            stopHint={snapshot.progress?.phase.startsWith('dry-')
+              ? '预演会中断，不写入目标图库。'
+              : '已经写入或清理的内容不会自动还原。请重新预演后同步并校验。'}
+            actions={!running && !result?.dry_run && <Button size="sm" onClick={edit}>新建任务</Button>}
           >
-            <Icon name={dryRun ? 'search' : 'photos'} size={17} /> {dryRun ? 'Start dry run' : 'Mirror library'}
-          </Button>
-          {!ready && <p className="hint">Choose a source and destination library to continue.</p>}
-
-          {error && <div className="note error">{error}</div>}
-        </div>
-
-        <div className="panel result-panel">
-          <div className="step"><span className="n">03</span><span>Library report</span></div>
-
-          {!snapshot && (
-            <EmptyState icon="photos" title="Preview your library">
-              A dry run shows the files to keep, space saved by each rule, and asset verification results.
-            </EmptyState>
-          )}
-
-          <JobPanel snapshot={snapshot}>{result && <Report result={result} />}</JobPanel>
-        </div>
+            {task && running && <FileDetails title="图库位置" rows={[['源图库', task.source], ['精简副本', task.dest]]} />}
+            {result && <Report result={result} />}
+            {preview ? (
+              <>
+                <p className="note warn">写入时会重新扫描源图库，清理目标端计划外的内容。预演未统计将被清理的目标文件。</p>
+                <label className="check">
+                  <input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)} />
+                  我已核对源图库和目标路径，允许写入副本并删除目标端多余的内容。
+                </label>
+                <div className="row file-actions">
+                  <Button variant="primary" disabled={!confirm} onClick={writeLibrary}>确认写入副本</Button>
+                  <Button onClick={edit}>调整规则</Button>
+                </div>
+              </>
+            ) : result?.dry_run && (
+              <div className="row file-actions">
+                <Button onClick={edit}>重新设置预演</Button>
+                <span className="file-message">{progress.status === 'partial' ? '请修正预演发现的问题，校验通过后再写入。' : '请重新核对排除规则并完成预演后再写入。'}</span>
+              </div>
+            )}
+          </JobPanel>
+        ) : (
+          <>
+            <div className="file-pair">
+              <FolderField label="源图库（只读）" value={source} onChange={setSource} placeholder="~/Pictures/Photos Library.photoslibrary" startDir="~/Pictures" packages />
+              <FolderField label="目标图库" value={dest} onChange={setDest} placeholder="~/Pictures/旅行副本.photoslibrary" startDir="~/Pictures" packages />
+            </div>
+            <p className="file-message">目标图库须位于源图库之外，名称以 .photoslibrary 结尾。如目标不存在，写入时会创建。</p>
+            <details className="expander">
+              <summary>排除规则 · {activeRules} 条{rules !== DEFAULT_RULES && ' · 已修改'}</summary>
+              <div className="body">
+                <textarea aria-label="排除规则" className="control" rows={14} value={rules} onChange={e => setRules(e.target.value)} spellCheck={false} wrap="off" />
+                <p className="hint">每行一条。末尾 / 排除整个目录，开头 / 从根目录匹配，* 和 ? 匹配单层，** 可跨层，# 表示注释。</p>
+              </div>
+            </details>
+            <div className="row">
+              <Button variant="primary" onClick={previewLibrary} disabled={!ready}>开始预演</Button>
+              <span className="file-message">预演只制定并校验计划，确认写入后才会更改目标图库。</span>
+            </div>
+          </>
+        )}
+        {error && <div className="note error" role="alert">{error}</div>}
       </div>
     </div>
   )

@@ -1,23 +1,43 @@
 # Toolkit tools
 
-| Tool | What it does |
-| --- | --- |
-| Magnet Scraper | Collect magnet links from video pages and remove duplicates. |
-| Remux Processor | Repackage videos without changing their quality; choose which tracks to include. |
-| Torrent Downloader | Review a torrent's files, select what to keep, and send it to BitComet. |
-| Web Images to PDF | Capture images from a web page into one PDF. |
-| File Gatherer | Move files of selected types from nested folders into one folder. |
-| Doc to PDF | Convert Word documents to PDFs, accepting tracked changes and removing comments. |
-| Doc to Markdown | Convert PDFs, Office documents, and images into Markdown text. |
-| Cache Purge | Find cache and junk files, review the results, then delete them. |
-| Photos Library Filter | Create a copy of a Photos library without its caches, preserving originals and edits. |
-| Dependency Upgrader | Review and apply uv and pnpm package updates and Python patches, with an optional commit. |
-| WhatsApp Chat Exporter | Export one WhatsApp chat as a ZIP with JSONL, replies, reactions, and local attachments. |
-| Optimized-IP Subscription | Replace server addresses in proxy configurations and generate subscription links. |
+| Desktop label | Tool | What it does |
+| --- | --- | --- |
+| 视频重封装 | Remux Processor | Repackage selected video, audio and subtitle tracks without re-encoding. |
+| 磁链采集 | Magnet Scraper | Collect magnet links from video pages and remove duplicates. |
+| 种子下载 | Torrent Downloader | Review a torrent's files, select what to keep, and send it to BitComet. |
+| 网页图片转 PDF | Web Images to PDF | Capture images from a web page into one PDF. |
+| Word 转 PDF | Doc to PDF | Convert Word documents to PDFs, accepting tracked changes and removing comments. |
+| 文档转 Markdown | Doc to Markdown | Convert PDFs, Office documents, and images into Markdown text. |
+| WhatsApp 导出 | WhatsApp Chat Exporter | Export one WhatsApp chat as a ZIP with JSONL, replies, reactions, and local attachments. |
+| 文件归集 | File Gatherer | Move files of selected types from nested folders into one folder. |
+| 缓存清理 | Cache Purge | Find cache and junk files, review the results, then delete them. |
+| 照片图库精简 | Photos Library Filter | Create a copy of a Photos library without its caches, preserving originals and edits. |
+| 依赖升级 | Dependency Upgrader | Review and apply uv and pnpm package updates and Python patches, with an optional commit. |
+| 优选 IP 订阅 | Optimized-IP Subscription | Replace server addresses in proxy configurations and generate subscription links. |
 
-File Gatherer moves files, and Cache Purge permanently deletes them. Review the
-selected folders and results carefully. Photos Library Filter offers a dry run
-to preview changes before creating or updating the destination library.
+## Following a task
+
+Open a task from the [desktop workspace](getting-started.md) to see its current
+stage, elapsed time, and any action it needs. A processed count includes failed
+items. Check the final success and failure counts before using the output.
+
+- **视频重封装** runs up to four files at once by default. Choose one to eight
+  under **同时处理**. Each segment follows a file in list order. Filter by state
+  and expand a row for paths, elapsed time, or FFmpeg errors. Stopping keeps
+  successful outputs and interrupts active files. The output directory must be
+  separate from the inputs. Existing outputs with matching names are overwritten.
+- **Word 转 PDF** shows document cleanup, a single LibreOffice batch, then ZIP
+  packaging. **文档转 Markdown** shows the current document. Review any failed
+  items before downloading the successful files.
+- **网页图片转 PDF** waits for you to scroll to the bottom in Chrome. Once all
+  images have loaded, choose **我已滚到底，开始采集**. For **种子下载**,
+  **已提交** means BitComet accepted the request. Follow the download in BitComet.
+- **文件归集** moves files immediately after scanning. **缓存清理** permanently
+  deletes the entire confirmed list. Rescan after changing folders or rules,
+  or when the 30-minute preview expires.
+- **照片图库精简** verifies the plan in a dry run first. Check the destination
+  carefully before confirming. Writing scans the source again and can remove
+  extra files in the destination. The dry run does not list those deletions.
 
 ## Additional apps
 
@@ -40,24 +60,24 @@ To hide Doc to Markdown, set `TOOLKIT_DISABLED_TOOLS=doc-to-markdown` in
 
 ## Magnet Scraper
 
-Configure automatic magnet scraping in **Magnet Scraper → Settings**. Set the
+Configure automatic magnet scraping in **磁链采集 → 采集设置**. Set the
 source website and last watched video URL, then save. Changes apply immediately
 and are saved to `backend/.env`; automatic runs keep the stopping point updated.
 
 ## Dependency Upgrader
 
-In Git repositories, **Scan** and **Apply** only target tracked
+In Git repositories, **扫描依赖** and **应用** only target tracked
 `pyproject.toml`, `package.json`, and `.python-version` files. This skips
 folders ignored by `.gitignore` and other untracked projects. Files already
 tracked by Git stay eligible even if a later ignore rule matches them.
 Outside Git repositories, the tool scans the folder recursively. Uncheck
-**Commit after applying** to apply updates to those projects.
+**应用后自动提交 Git 变更** to apply updates to those projects.
 
 Scan results are grouped by project, even when you scan just one project.
 Groups with proposed updates or scan errors open by default. Expand an
-up-to-date project to see the checked files grouped by directory. **Apply**
+up-to-date project to see the checked files grouped by directory. **应用**
 uses the proposed updates from the whole scan. For pnpm and Python
-pins, it writes the reviewed versions. If a reviewed entry has changed, Apply
+pins, it writes the reviewed versions. If a reviewed entry has changed, Toolkit
 reports that file as stale and asks you to scan again.
 If the result belongs to another folder, the page prompts you to scan the
 selected folder before applying.
@@ -75,7 +95,7 @@ commit list to see the commit hashes and files.
 
 Scanning previews uv dependency upgrades for individual projects and for
 workspaces with all members inside the workspace root. The project’s `uv.lock`
-is written only when you select **Apply** and there are uv dependency upgrades
+is written only when you select **应用** and there are uv dependency upgrades
 to apply.
 Temporary uv staging skips unreadable directories unrelated to resolution.
 Scanning refreshes pnpm lockfiles. To apply from the CLI or API, pass
@@ -97,9 +117,9 @@ manager to select the updated Python version after applying the change.
 
 ## WhatsApp Chat Exporter
 
-Open **WhatsApp Chat Exporter** from the home page or sidebar. Search or filter
+Open **工具库 → WhatsApp 导出**. Search or filter
 the chats synced by the native WhatsApp app on the Mac running Toolkit. Select
-one direct or group chat, then click **Export ZIP** to download
+one direct or group chat, then click **导出 ZIP** to download
 `WhatsApp_<chat name>.zip`. The ZIP contains a single folder with the same name,
 with `messages.jsonl` and `media/` directly inside it. The first line of
 `messages.jsonl` contains `chat_id` and `chat_name`. Every following line contains

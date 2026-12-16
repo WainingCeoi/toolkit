@@ -19,10 +19,16 @@ const paths = {
       <path d="m16 16 4 4" />
     </>
   ),
-  arrow: <path d="M5 12h14m-5-5 5 5-5 5" />,
   chevron: <path d="m9 5 7 7-7 7" />,
   close: <path d="m6 6 12 12M6 18 18 6" />,
-  menu: <path d="M4 6h16M4 12h16M4 18h16" />,
+  back: <path d="M20 12H4m6-6-6 6 6 6" />,
+  chat: <path d="M21 11a9 9 0 0 1-13.7 7.8L3 20l1.2-4.3A9 9 0 1 1 21 11ZM8 10h8m-8 4h5" />,
+  success: <><circle cx="12" cy="12" r="9.5" /><path d="m7.5 12 3 3 6-6" /></>,
+  error: <><circle cx="12" cy="12" r="9.5" /><path d="M12 7v6m0 4v.1" /></>,
+  warning: <path d="M12 9v4m0 3v.1M10.2 4a2.1 2.1 0 0 1 3.6 0l8 14a2 2 0 0 1-1.8 3H4a2 2 0 0 1-1.8-3Z" />,
+  stop: <rect x="5" y="5" width="14" height="14" rx="2" />,
+  stopped: <><circle cx="12" cy="12" r="9.5" /><path d="m9 9 6 6m0-6-6 6" /></>,
+  plus: <path d="M4 12h16M12 4v16" />,
   settings: (
     <>
       <path d="M4 7h16M4 17h16" />
@@ -109,22 +115,8 @@ const paths = {
       <path d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm-9 5 9 5 9-5M12 12v10M7.5 4.5l9 5" />
     </>
   ),
-  network: (
-    <>
-      <circle cx="12" cy="5" r="3" />
-      <circle cx="5" cy="19" r="3" />
-      <circle cx="19" cy="19" r="3" />
-      <path d="M12 8v5m-7 3v-3h14v3" />
-    </>
-  ),
   check: <path d="m5 12 4 4L19 6" />,
   activity: <path d="M2 12h4l3-8 6 16 3-8h4" />,
-  shield: (
-    <>
-      <path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z" />
-      <path d="m8 12 3 3 5-6" />
-    </>
-  ),
   clock: (
     <>
       <circle cx="12" cy="12" r="9" />

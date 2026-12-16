@@ -16,7 +16,7 @@ export default function CodeBox({ text }: { text: string }) {
     setTimeout(() => setStatus('idle'), 1500)
   }
 
-  const label = status === 'copied' ? 'copied' : status === 'failed' ? 'select & copy' : 'copy'
+  const label = status === 'copied' ? '已复制' : status === 'failed' ? '请手动复制' : '复制'
 
   return (
     <div className="codebox">

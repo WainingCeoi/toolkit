@@ -28,7 +28,7 @@ export default class ErrorBoundary extends React.Component<
       const message = error instanceof Error ? error.message : String(error)
       return (
         <div className="note error" style={{ margin: 24 }}>
-          <strong>Something went wrong.</strong>
+          <strong>工具遇到错误</strong>
           <div style={{ marginTop: 6, font: '12px var(--mono)' }}>{message}</div>
           <button
             type="button"
@@ -36,7 +36,7 @@ export default class ErrorBoundary extends React.Component<
             style={{ marginTop: 12 }}
             onClick={() => window.location.reload()}
           >
-            Reload
+            重新加载
           </button>
         </div>
       )

@@ -9,13 +9,13 @@ const SIZED_CATEGORIES = new Set(['video', 'audio'])
 export const DEFAULT_SAVE_DIR = '~/Downloads'
 
 export const CATEGORIES: { key: string; label: string }[] = [
-  { key: 'video', label: 'Video' },
-  { key: 'audio', label: 'Audio' },
-  { key: 'image', label: 'Images' },
-  { key: 'subtitle', label: 'Subtitles' },
-  { key: 'document', label: 'Documents' },
-  { key: 'archive', label: 'Archives' },
-  { key: 'other', label: 'Other' },
+  { key: 'video', label: '视频' },
+  { key: 'audio', label: '音频' },
+  { key: 'image', label: '图片' },
+  { key: 'subtitle', label: '字幕' },
+  { key: 'document', label: '文档' },
+  { key: 'archive', label: '压缩包' },
+  { key: 'other', label: '其他' },
 ]
 
 export const MB = 1024 * 1024
@@ -33,18 +33,6 @@ export function applyFilter(
       return true
     })
     .map((f) => f.index)
-}
-
-export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`
-  const units = ['KB', 'MB', 'GB', 'TB']
-  let value = n / 1024
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024
-    unit += 1
-  }
-  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[unit]}`
 }
 
 // Keeps head and tail: the extension and episode tag at the end are what distinguish rows.

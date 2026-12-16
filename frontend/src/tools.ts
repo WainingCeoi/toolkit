@@ -1,124 +1,80 @@
 import type { IconName } from './components/Icon'
-import type { Category, Tool } from './types/api'
+import type { Category } from './types/api'
+import type { ToolSlug } from './pages'
 
-export const TOOL_GROUPS = ['Media', 'Documents', 'Files', 'Network'] as const
+export const TOOL_GROUPS = ['媒体', '文档', '文件', '网络'] as const
 export type ToolGroup = (typeof TOOL_GROUPS)[number]
 
-interface ToolDetail {
+type ToolDetail = {
   title: string
   group: ToolGroup
   icon: IconName
-  tag: string
+  color: string
   description: string
 }
 
-export const TOOL_DETAILS: Record<string, ToolDetail> = {
-  'magnet-scraper': {
-    title: 'Magnet Scraper',
-    group: 'Media',
-    icon: 'magnet',
-    tag: 'Collect & deduplicate',
-    description: 'Collect magnet links in bulk, or tidy up a pasted list.',
-  },
+export const TOOL_DETAILS: Record<ToolSlug, ToolDetail> = {
   remux: {
-    title: 'Remux Processor',
-    group: 'Media',
-    icon: 'film',
-    tag: 'Lossless processing',
-    description: 'Repackage video and choose your tracks. Keep the original quality.',
+    title: '视频重封装', group: '媒体', icon: 'film', color: '#7956db',
+    description: '无损重封装并选择音轨和字幕',
+  },
+  'magnet-scraper': {
+    title: '磁链采集', group: '媒体', icon: 'magnet', color: '#db5067',
+    description: '从视频页面提取链接并去重',
   },
   'torrent-downloader': {
-    title: 'Torrent Downloader',
-    group: 'Media',
-    icon: 'download',
-    tag: 'BitComet',
-    description: 'Choose the files you want and send them to your BitComet device.',
+    title: '种子下载', group: '媒体', icon: 'download', color: '#078e86',
+    description: '选择文件并发送至 BitComet',
   },
   'web-images-to-pdf': {
-    title: 'Web Images to PDF',
-    group: 'Documents',
-    icon: 'globe',
-    tag: 'Chrome capture',
-    description: 'Turn the images on a web page into one bookmarked PDF.',
+    title: '网页图片转 PDF', group: '文档', icon: 'image', color: '#d36a27',
+    description: '把网页中的图片合成一本 PDF',
   },
   'doc-to-pdf': {
-    title: 'Doc to PDF',
-    group: 'Documents',
-    icon: 'file',
-    tag: 'Word documents',
-    description: 'Accept revisions, remove comments, and export clean PDFs.',
+    title: 'Word 转 PDF', group: '文档', icon: 'file', color: '#2b66e3',
+    description: '接受修订、移除批注并批量转换',
   },
   'doc-to-markdown': {
-    title: 'Doc to Markdown',
-    group: 'Documents',
-    icon: 'markdown',
-    tag: 'MinerU',
-    description: 'Extract text, tables, and formulas into editable Markdown.',
+    title: '文档转 Markdown', group: '文档', icon: 'markdown', color: '#7852d5',
+    description: '提取 PDF、Office 和图片中的内容',
   },
   whatsapp: {
-    title: 'WhatsApp Chat Exporter',
-    group: 'Documents',
-    icon: 'download',
-    tag: 'ZIP',
-    description: 'Download a WhatsApp chat with replies, reactions, and local attachments in a ZIP.',
+    title: 'WhatsApp 导出', group: '文档', icon: 'chat', color: '#069975',
+    description: '将聊天记录和本地附件打包',
   },
   'file-gatherer': {
-    title: 'File Gatherer',
-    group: 'Files',
-    icon: 'folder',
-    tag: 'Moves files',
-    description: 'Find files by type in nested folders and move them into one place.',
+    title: '文件归集', group: '文件', icon: 'folder', color: '#b37a0e',
+    description: '将子文件夹里的同类文件移到一起',
   },
   'cache-purge': {
-    title: 'Cache Purge',
-    group: 'Files',
-    icon: 'broom',
-    tag: 'Review before deleting',
-    description: 'Find cache and junk files. Review the list before clearing them.',
+    title: '缓存清理', group: '文件', icon: 'broom', color: '#00997b',
+    description: '扫描并核对文件，再永久删除',
   },
   'photos-library-filter': {
-    title: 'Photos Library Filter',
-    group: 'Files',
-    icon: 'photos',
-    tag: 'Preview available',
-    description: 'Create a lighter Photos library while preserving originals and edits.',
+    title: '照片图库精简', group: '文件', icon: 'photos', color: '#c35390',
+    description: '保留原片和编辑，制作精简副本',
   },
   'dep-upgrade': {
-    title: 'Dependency Upgrader',
-    group: 'Files',
-    icon: 'package',
-    tag: 'uv · pnpm',
-    description: 'Review package updates and Python patches, apply them, and commit changes.',
+    title: '依赖升级', group: '文件', icon: 'package', color: '#4571ac',
+    description: '检查项目依赖并应用更新',
   },
   subscription: {
-    title: 'Optimized-IP Subscription',
-    group: 'Network',
-    icon: 'network',
-    tag: 'Proxy configurations',
-    description: 'Apply preferred IPs to your nodes and generate subscription links.',
+    title: '优选 IP 订阅', group: '网络', icon: 'globe', color: '#287eca',
+    description: '替换代理地址并生成订阅链接',
   },
 }
 
-export const GROUP_DESCRIPTIONS: Record<ToolGroup, string> = {
-  Media: 'Collect, download, and process.',
-  Documents: 'Convert, capture, and export.',
-  Files: 'Organize, clean, and maintain.',
-  Network: 'Configure and connect.',
+export const toolPath = (slug: ToolSlug) => '/tools/' + slug
+
+// The server manifest determines which tools are enabled. Retain its English search terms.
+export function enabledTools(categories: Category[]) {
+  const manifest = new Map(categories.flatMap(category => category.tools.map(tool => [tool.slug, tool] as const)))
+  return (Object.keys(TOOL_DETAILS) as ToolSlug[]).filter(slug => manifest.has(slug)).map(slug => {
+    const tool = TOOL_DETAILS[slug]
+    const entry = manifest.get(slug)
+    const search = [slug, tool.title, tool.description, tool.group, entry?.title, entry?.description].join(' ').toLowerCase()
+    return { ...tool, slug, search }
+  })
 }
 
-// Keep the server manifest authoritative for enabled tools; grouping is presentation only.
-export function groupTools(categories: Category[]): { name: ToolGroup; tools: Tool[] }[] {
-  const tools = categories.flatMap((category) => category.tools)
-  return TOOL_GROUPS.map((name) => ({
-    name,
-    tools: tools.filter((tool) => TOOL_DETAILS[tool.slug]?.group === name),
-  })).filter((group) => group.tools.length > 0)
-}
-
-export function toolTitle(slug: string, fallback?: string): string {
-  return (
-    TOOL_DETAILS[slug]?.title ??
-    fallback?.replace(/^\S+\s/, '') ??
-    slug.replace(/-/g, ' ')
-  )
-}
+export type EnabledTool = ReturnType<typeof enabledTools>[number]

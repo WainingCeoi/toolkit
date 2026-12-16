@@ -1,0 +1,45 @@
+.file-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.file-workspace h2:not([role=status]) { font-size: 15px; font-weight: 600; margin: 0; }
+.file-workspace .field, .file-workspace .expander { margin-block: 0; }
+.file-workspace .expander + .expander { margin-top: 10px; }
+.file-workspace .file-errors summary { color: var(--red-text); }
+.file-workspace .file-errors .codebox { white-space: pre-wrap; overflow-wrap: anywhere; }
+.file-workspace .file-message { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+.file-workspace .file-actions { margin-top: 12px; }
+.file-workspace .file-checks { gap: 10px 22px; }
+.file-workspace .file-checks .check { color: var(--text); }
+.file-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.file-section { min-width: 0; margin-top: 18px; }
+.file-workspace > .file-section:first-child { margin-top: 0; }
+.file-section + .expander, .file-section + .file-errors { margin-top: 14px; }
+.file-page-head { justify-content: space-between; }
+.file-page-head span { color: var(--muted); font-size: 12.5px; }
+.file-kv, .file-paths { padding: 0; margin: 10px 0 0; border-top: 1px solid var(--edge); }
+.file-kv > div, .file-paths li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 2px;
+  border-bottom: 1px solid var(--edge);
+}
+.file-kv dt { color: var(--muted); flex-shrink: 0; }
+.file-kv dd { text-align: right; margin-left: auto; }
+.file-paths { max-height: 335px; overflow: auto; }
+.file-paths li { padding-block: 9px; }
+.file-paths small { color: var(--muted); font-size: 12.5px; margin-left: auto; max-width: 64%; text-align: right; }
+.file-workspace .file-rules td:not(:first-child), .file-workspace .file-rules th:not(:first-child) { text-align: right; white-space: nowrap; }
+.file-rules td:first-child { font-family: var(--mono); }
+.file-workspace .file-rules td:first-child { color: var(--text); }
+.file-workspace .dep-project > summary { font-size: 14px; }
+.file-workspace .dep-project-counts { font-size: 12.5px; }
+.file-workspace .dep-project-target .table td:first-child { color: var(--text); }
+.file-workspace .dep-project-target .table td:not(:first-child) { text-align: right; }
+.file-workspace .dep-project-target .table th:not(:first-child) { text-align: right; }

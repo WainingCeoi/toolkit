@@ -18,5 +18,5 @@ export const PAGES = {
 export type ToolSlug = keyof typeof PAGES
 
 export function isToolSlug(slug: string): slug is ToolSlug {
-  return slug in PAGES
+  return Object.hasOwn(PAGES, slug)
 }
