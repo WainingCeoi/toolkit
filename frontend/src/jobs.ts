@@ -1,13 +1,34 @@
 // Jobs context and hooks. The provider is a separate module so Fast Refresh can hot-swap it.
 
-import { createContext, useCallback, useContext, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react'
+import { useToolBusy } from './toolHost'
 import type { Job, JobStarted } from './types/api'
+import type { Translate } from './i18n'
 
-export type AnyJob = Job<unknown>
+export type TrackedSnapshot<R> = Job<R> & { sync?: 'loading' | 'reconnecting' }
+export type AnyJob = TrackedSnapshot<unknown>
+
+export function syncMessage(job: AnyJob, t: Translate) {
+  if (job.sync === 'loading') return t('正在获取任务进度', 'Getting task progress…')
+  if (job.sync === 'reconnecting') return t('连接中断，正在重新获取进度', 'Connection lost. Reconnecting…')
+}
 
 export interface TrackedJob {
   snapshot: AnyJob
   toolPath: string
+}
+
+// Preserve access to a running job if several IDs reattach out of order.
+export function currentJobs(jobs: Record<string, TrackedJob>) {
+  const latest = new Map<string, AnyJob>()
+  for (const { toolPath, snapshot } of Object.values(jobs)) {
+    const prev = latest.get(toolPath)
+    const live = snapshot.state === 'running'
+    if (!prev || (live !== (prev.state === 'running') ? live : snapshot.created_at > prev.created_at)) {
+      latest.set(toolPath, snapshot)
+    }
+  }
+  return latest
 }
 
 export interface JobsContextValue {
@@ -25,54 +46,56 @@ export function useJobs(): JobsContextValue {
 }
 
 interface ToolJob<R> {
+  newTask: () => void
   start: (startFn: () => Promise<JobStarted>) => Promise<string | null>
-  snapshot: Job<R> | null
+  snapshot: TrackedSnapshot<R> | null
   running: boolean
   error: string | null
   setError: (message: string | null) => void
 }
 
 export function useToolJob<R>(toolPath: string): ToolJob<R> {
-  const { jobs, track } = useJobs()
-  const [jobId, setJobId] = useState<string | null>(null)
+  const { jobs, track, dismiss } = useJobs()
+  const inFlight = useRef(false)
+  const snapshot = useMemo(() => (currentJobs(jobs).get(toolPath) ?? null) as TrackedSnapshot<R> | null, [jobs, toolPath])
   const [error, setError] = useState<string | null>(null)
-  // Gates Start from the click until track() settles; no snapshot exists before the first frame.
+  // Gate Start from the click, including while the server allocates an ID.
   const [starting, setStarting] = useState(false)
 
   const start = useCallback(
     async (startFn: () => Promise<JobStarted>): Promise<string | null> => {
+      if (inFlight.current || snapshot?.state === 'running') return null
+      inFlight.current = true
       setError(null)
       setStarting(true)
       let id: string
       try {
         id = (await startFn()).job_id
       } catch (err) {
+        inFlight.current = false
         setError((err as Error).message)
         setStarting(false)
         return null
       }
-      setJobId(id)
       track(id, toolPath)
         .catch((err: Error) => setError(err.message))
-        .finally(() => setStarting(false))
+        .finally(() => {
+          inFlight.current = false
+          setStarting(false)
+        })
       return id
     },
-    [track, toolPath],
+    [track, toolPath, snapshot?.state],
   )
 
-  // Newest by created_at, not map order: re-attached jobs land in probe-completion order.
-  const contextId = useMemo(() => {
-    const mine = Object.keys(jobs).filter((id) => jobs[id]?.toolPath === toolPath)
-    if (mine.length === 0) return null
-    return mine.reduce((newest, id) =>
-      (jobs[id]?.snapshot.created_at ?? '') > (jobs[newest]?.snapshot.created_at ?? '')
-        ? id
-        : newest,
-    )
-  }, [jobs, toolPath])
-  const activeId = jobId && jobs[jobId] ? jobId : contextId
-
-  const snapshot = (activeId ? (jobs[activeId]?.snapshot ?? null) : null) as Job<R> | null
   const running = starting || (snapshot ? snapshot.state === 'running' : false)
-  return { start, snapshot, running, error, setError }
+  useToolBusy(running)
+  const newTask = () => {
+    if (running || inFlight.current) return
+    for (const [id, job] of Object.entries(jobs)) {
+      if (job.toolPath === toolPath && job.snapshot.state !== 'running') dismiss(id)
+    }
+    setError(null)
+  }
+  return { start, snapshot, running, error, setError, newTask }
 }

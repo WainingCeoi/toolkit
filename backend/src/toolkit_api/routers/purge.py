@@ -92,10 +92,12 @@ def delete_files(
     files = scan["files"]
 
     def worker(job: Job) -> dict | None:
-        job.set_message("Deleting…")
+        job.set_message("Deleting…", phase="delete", current=0, total=len(files))
 
         def on_progress(done: int, total: int) -> bool:
-            job.set_message(f"Deleting… {done}/{total}")
+            job.set_message(
+                f"Deleting… {done}/{total}", phase="delete", current=done, total=total
+            )
             return job.cancelled
 
         deleted, failed = purge.delete_files(files, on_progress)

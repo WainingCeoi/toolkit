@@ -1,124 +1,91 @@
 import type { IconName } from './components/Icon'
-import type { Category, Tool } from './types/api'
+import type { Category } from './types/api'
+import type { ToolSlug } from './pages'
+import type { Translate } from './i18n'
 
-export const TOOL_GROUPS = ['Media', 'Documents', 'Files', 'Network'] as const
+export const TOOL_GROUPS = ['media', 'documents', 'files', 'network'] as const
 export type ToolGroup = (typeof TOOL_GROUPS)[number]
+export const GROUP_LABELS = {
+  media: ['媒体', 'Media'],
+  documents: ['文档', 'Documents'],
+  files: ['文件', 'Files'],
+  network: ['网络', 'Network'],
+} as const
 
-interface ToolDetail {
-  title: string
+type ToolDetail = {
+  title: [string, string]
+  shortTitle?: [string, string]
   group: ToolGroup
   icon: IconName
-  tag: string
-  description: string
+  color: string
+  description: [string, string]
 }
 
-export const TOOL_DETAILS: Record<string, ToolDetail> = {
-  'magnet-scraper': {
-    title: 'Magnet Scraper',
-    group: 'Media',
-    icon: 'magnet',
-    tag: 'Collect & deduplicate',
-    description: 'Collect magnet links in bulk, or tidy up a pasted list.',
-  },
+export const TOOL_DETAILS: Record<ToolSlug, ToolDetail> = {
   remux: {
-    title: 'Remux Processor',
-    group: 'Media',
-    icon: 'film',
-    tag: 'Lossless processing',
-    description: 'Repackage video and choose your tracks. Keep the original quality.',
+    title: ['视频重封装', 'Video Remux'], group: 'media', icon: 'film', color: '#7956db',
+    description: ['无损重封装并选择音轨和字幕', 'Choose tracks and subtitles without re-encoding'],
+  },
+  'magnet-scraper': {
+    title: ['磁链采集', 'Magnet Scraper'], group: 'media', icon: 'magnet', color: '#db5067',
+    description: ['从视频页面提取链接并去重', 'Collect unique magnet links from video pages'],
   },
   'torrent-downloader': {
-    title: 'Torrent Downloader',
-    group: 'Media',
-    icon: 'download',
-    tag: 'BitComet',
-    description: 'Choose the files you want and send them to your BitComet device.',
+    title: ['种子下载', 'Torrent Downloader'], group: 'media', icon: 'download', color: '#078e86',
+    description: ['选择文件并发送至 BitComet', 'Select files and send them to BitComet'],
   },
   'web-images-to-pdf': {
-    title: 'Web Images to PDF',
-    group: 'Documents',
-    icon: 'globe',
-    tag: 'Chrome capture',
-    description: 'Turn the images on a web page into one bookmarked PDF.',
+    title: ['网页图片转 PDF', 'Web Images to PDF'], group: 'documents', icon: 'image', color: '#d36a27',
+    description: ['把网页中的图片合成一本 PDF', 'Combine images from a webpage into one PDF'],
   },
   'doc-to-pdf': {
-    title: 'Doc to PDF',
-    group: 'Documents',
-    icon: 'file',
-    tag: 'Word documents',
-    description: 'Accept revisions, remove comments, and export clean PDFs.',
+    title: ['Word 转 PDF', 'Word to PDF'], group: 'documents', icon: 'file', color: '#2b66e3',
+    description: ['接受修订、移除批注并批量转换', 'Accept changes, remove comments and convert in batches'],
   },
   'doc-to-markdown': {
-    title: 'Doc to Markdown',
-    group: 'Documents',
-    icon: 'markdown',
-    tag: 'MinerU',
-    description: 'Extract text, tables, and formulas into editable Markdown.',
+    shortTitle: ['转 Markdown', 'Doc to Markdown'],
+    title: ['文档转 Markdown', 'Doc to Markdown'], group: 'documents', icon: 'markdown', color: '#7852d5',
+    description: ['提取 PDF、Office 和图片中的内容', 'Extract content from PDFs, Office files and images'],
   },
   whatsapp: {
-    title: 'WhatsApp Chat Exporter',
-    group: 'Documents',
-    icon: 'download',
-    tag: 'ZIP',
-    description: 'Download a WhatsApp chat with replies, reactions, and local attachments in a ZIP.',
+    title: ['WhatsApp 导出', 'WhatsApp Export'], group: 'documents', icon: 'chat', color: '#069975',
+    description: ['将聊天记录和本地附件打包', 'Export a chat and its local attachments'],
   },
   'file-gatherer': {
-    title: 'File Gatherer',
-    group: 'Files',
-    icon: 'folder',
-    tag: 'Moves files',
-    description: 'Find files by type in nested folders and move them into one place.',
+    title: ['文件归集', 'File Gatherer'], group: 'files', icon: 'folder', color: '#b37a0e',
+    description: ['将子文件夹里的同类文件移到一起', 'Move matching files from subfolders into one folder'],
   },
   'cache-purge': {
-    title: 'Cache Purge',
-    group: 'Files',
-    icon: 'broom',
-    tag: 'Review before deleting',
-    description: 'Find cache and junk files. Review the list before clearing them.',
+    title: ['缓存清理', 'Cache Purge'], group: 'files', icon: 'broom', color: '#00997b',
+    description: ['扫描并核对文件，再永久删除', 'Scan and review files before deleting them permanently'],
   },
   'photos-library-filter': {
-    title: 'Photos Library Filter',
-    group: 'Files',
-    icon: 'photos',
-    tag: 'Preview available',
-    description: 'Create a lighter Photos library while preserving originals and edits.',
+    title: ['照片图库精简', 'Photos Library Filter'], group: 'files', icon: 'photos', color: '#c35390',
+    description: ['保留原片和编辑，制作精简副本', 'Copy originals and edits without the caches'],
   },
   'dep-upgrade': {
-    title: 'Dependency Upgrader',
-    group: 'Files',
-    icon: 'package',
-    tag: 'uv · pnpm',
-    description: 'Review package updates and Python patches, apply them, and commit changes.',
+    shortTitle: ['依赖升级', 'Dependencies'],
+    title: ['依赖升级', 'Dependency Upgrader'], group: 'files', icon: 'package', color: '#4571ac',
+    description: ['检查项目依赖并应用更新', 'Check and update project dependencies'],
   },
   subscription: {
-    title: 'Optimized-IP Subscription',
-    group: 'Network',
-    icon: 'network',
-    tag: 'Proxy configurations',
-    description: 'Apply preferred IPs to your nodes and generate subscription links.',
+    shortTitle: ['优选 IP 订阅', 'IP Subscriptions'],
+    title: ['优选 IP 订阅', 'Optimized IP Subscription'], group: 'network', icon: 'globe', color: '#287eca',
+    description: ['替换代理地址并生成订阅链接', 'Replace proxy addresses and generate subscription links'],
   },
 }
 
-export const GROUP_DESCRIPTIONS: Record<ToolGroup, string> = {
-  Media: 'Collect, download, and process.',
-  Documents: 'Convert, capture, and export.',
-  Files: 'Organize, clean, and maintain.',
-  Network: 'Configure and connect.',
+export const toolPath = (slug: ToolSlug) => '/tools/' + slug
+
+// Search both languages, including the server's original command names.
+export function enabledTools(categories: Category[], t: Translate) {
+  const manifest = new Map(categories.flatMap(category => category.tools.map(tool => [tool.slug, tool] as const)))
+  return (Object.keys(TOOL_DETAILS) as ToolSlug[]).filter(slug => manifest.has(slug)).map(slug => {
+    const { title, shortTitle, description, group, icon } = TOOL_DETAILS[slug]
+    const entry = manifest.get(slug)
+    const search = [slug, ...title, ...(shortTitle ?? []), ...description, ...GROUP_LABELS[group], entry?.title, entry?.description].join(' ').toLowerCase()
+    return { slug, group, icon, search, title: t(...title), description: t(...description) }
+  })
 }
 
-// Keep the server manifest authoritative for enabled tools; grouping is presentation only.
-export function groupTools(categories: Category[]): { name: ToolGroup; tools: Tool[] }[] {
-  const tools = categories.flatMap((category) => category.tools)
-  return TOOL_GROUPS.map((name) => ({
-    name,
-    tools: tools.filter((tool) => TOOL_DETAILS[tool.slug]?.group === name),
-  })).filter((group) => group.tools.length > 0)
-}
-
-export function toolTitle(slug: string, fallback?: string): string {
-  return (
-    TOOL_DETAILS[slug]?.title ??
-    fallback?.replace(/^\S+\s/, '') ??
-    slug.replace(/-/g, ' ')
-  )
-}
+export type EnabledTool = ReturnType<typeof enabledTools>[number]

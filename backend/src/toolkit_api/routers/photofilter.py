@@ -84,7 +84,12 @@ def _submit(req: PhotoFilterIn, jobs: JobsDep, *, dry_run: bool) -> JobStartedOu
 
     def worker(job: Job) -> dict:
         def on_progress(phase: str, done: int, total: int) -> bool:
-            job.set_message(_message(phase, done, total))
+            job.set_message(
+                _message(phase, done, total),
+                phase=f"dry-{phase}" if dry_run else phase,
+                current=done,
+                total=total or None,
+            )
             return job.cancelled
 
         if not dry_run:

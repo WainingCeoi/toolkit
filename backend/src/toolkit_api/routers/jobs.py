@@ -16,7 +16,7 @@ from ..schemas import JobOut
 router = APIRouter(tags=["jobs"])
 
 
-@router.get("/jobs/{job_id}", response_model=JobOut)
+@router.get("/jobs/{job_id}", response_model=JobOut, response_model_exclude_unset=True)
 def job_status(job_id: str, jobs: JobsDep) -> dict:
     """Read a job's state, progress, and result.
 

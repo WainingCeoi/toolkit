@@ -1,22 +1,17 @@
+import { useContext } from 'react'
+import { useI18n } from '../i18n'
+import { ToolBackContext } from '../toolHost'
+import type { ToolSlug } from '../pages'
 import { TOOL_DETAILS } from '../tools'
 import Icon from './Icon'
 
-export default function ToolHeader({ slug }: { slug: string }) {
-  const tool = TOOL_DETAILS[slug]
-  if (!tool) return null
-
+export default function ToolHeader({ slug }: { slug: ToolSlug }) {
+  const back = useContext(ToolBackContext)
+  const { t } = useI18n()
   return (
-    <div className="tool-heading">
-      <div className={`tool-icon tone-${tool.group.toLowerCase()}`}>
-        <Icon name={tool.icon} size={26} />
-      </div>
-      <div>
-        <div className="eyebrow">{tool.group}</div>
-        <div className="page-head">
-          <h1>{tool.title}</h1>
-        </div>
-      </div>
-      <span className="tool-tag">{tool.tag}</span>
-    </div>
+    <header className="page-head">
+      <button type="button" className="icon-button" aria-label={t('返回', 'Back')} onClick={back}><Icon name="back" /></button>
+      <h1>{t(...TOOL_DETAILS[slug].title)}</h1>
+    </header>
   )
 }

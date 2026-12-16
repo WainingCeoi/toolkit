@@ -65,7 +65,7 @@ def start_gather(req: GatherStartIn, jobs: JobsDep) -> JobStartedOut:
             )
 
     def worker(job: Job) -> dict | None:
-        job.set_message("Scanning source folder…")
+        job.set_message("Scanning source folder…", phase="scan")
         files, errors = gather.scan_source(src, patterns)
         scan_errors = [str(error) for error in errors]
 
@@ -86,10 +86,14 @@ def start_gather(req: GatherStartIn, jobs: JobsDep) -> JobStartedOut:
             except OSError as e:
                 raise RuntimeError(f"❌ Cannot create the target folder: {e}") from e
 
-            job.set_message(f"Moving… 0/{len(files)}")
+            job.set_message(
+                f"Moving… 0/{len(files)}", phase="move", current=0, total=len(files)
+            )
 
             def on_progress(done: int, total: int) -> bool:
-                job.set_message(f"Moving… {done}/{total}")
+                job.set_message(
+                    f"Moving… {done}/{total}", phase="move", current=done, total=total
+                )
                 return job.cancelled
 
             moved, failed = gather.move_files(files, tgt, on_progress)

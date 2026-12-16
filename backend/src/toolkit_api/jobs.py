@@ -29,6 +29,8 @@ class Job:
         self.tool = tool
         self.state = "running"
         self.message = ""
+        self.progress: dict[str, str | int] | None = None
+        self.finished_at: str | None = None
         self.items = [
             {"name": name, "pct": 0, "state": "pending", "error": None}
             for name in item_names
@@ -43,9 +45,28 @@ class Job:
     def cancelled(self) -> bool:
         return self._cancel.is_set()
 
-    def set_message(self, message: str) -> None:
+    def set_message(
+        self,
+        message: str,
+        *,
+        phase: str | None = None,
+        current: int | None = None,
+        total: int | None = None,
+        index: int | None = None,
+    ) -> None:
+        """Publish counters and the legacy text together, clearing stale counters."""
+        progress: dict[str, str | int] | None = None
+        if phase:
+            progress = {"phase": phase}
+            if current is not None:
+                progress["current"] = current
+            if total is not None:
+                progress["total"] = total
+            if index is not None:
+                progress["index"] = index
         with self._lock:
             self.message = message
+            self.progress = progress
 
     def update_item(
         self,
@@ -61,6 +82,10 @@ class Job:
                 item["pct"] = max(0, min(100, int(pct)))
             if state is not None:
                 item["state"] = state
+                if state == "running" and "started_at" not in item:
+                    item["started_at"] = datetime.now(UTC).isoformat()
+                if state in FINISHED_STATES and "started_at" in item:
+                    item["finished_at"] = datetime.now(UTC).isoformat()
             if error is not None:
                 item["error"] = error
 
@@ -71,6 +96,9 @@ class Job:
                 "tool": self.tool,
                 "state": self.state,
                 "message": self.message,
+                "progress": dict(self.progress) if self.progress else None,
+                "cancelling": self.state == "running" and self._cancel.is_set(),
+                "finished_at": self.finished_at,
                 "items": [dict(item) for item in self.items],
                 "result": self.result,
                 "error": self.error,
@@ -80,11 +108,13 @@ class Job:
     def _finish(self, result: dict | None) -> None:
         with self._lock:
             self.state = "cancelled" if self._cancel.is_set() else "done"
+            self.finished_at = datetime.now(UTC).isoformat()
             self.result = result
 
     def _fail(self, error: str) -> None:
         with self._lock:
             self.state = "failed"
+            self.finished_at = datetime.now(UTC).isoformat()
             self.error = error
 
 

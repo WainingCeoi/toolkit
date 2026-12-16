@@ -5,6 +5,7 @@ import './styles.css'
 import Layout from './Layout'
 import { JobsProvider } from './JobsProvider'
 import ErrorBoundary from './components/ErrorBoundary'
+import LanguageProvider from './LanguageProvider'
 
 // Hash routing needs no server fallback; one catch-all route keeps open tools mounted.
 const router = createHashRouter([{ path: '*', element: <Layout /> }])
@@ -14,10 +15,12 @@ if (!rootElement) throw new Error('#root is missing from index.html')
 
 createRoot(rootElement).render(
   <React.StrictMode>
-    <ErrorBoundary>
-      <JobsProvider>
-        <RouterProvider router={router} />
-      </JobsProvider>
-    </ErrorBoundary>
+    <LanguageProvider>
+      <ErrorBoundary>
+        <JobsProvider>
+          <RouterProvider router={router} />
+        </JobsProvider>
+      </ErrorBoundary>
+    </LanguageProvider>
   </React.StrictMode>,
 )

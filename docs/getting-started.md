@@ -31,8 +31,31 @@ both services.
 After preparing the checkout, run `make test` to run both test suites in
 parallel, followed by the remaining checks and the frontend build.
 
-Choose a tool from the sidebar, or press **/** to search. Open tools appear as
-tabs along the bottom, so you can switch tools while a task is running.
+Start from **工作台 / Workspace** or open **工具库 / Tool Library** for all
+enabled tools. Press **/** to search by Chinese or English name in either
+interface language. New tools appear at the end of **已打开 / Open tools**.
+Switching tools keeps their positions and form entries intact. Reloading
+the tab restores the list in most recently used order.
+
+Use **语言 / Language** and **外观 / Appearance** at the bottom of the sidebar.
+The menus open above the selected row. Press **Esc** or click outside to close.
+
+- **自动 / Auto** follows the browser's preferred language. Chinese locales
+  use Simplified Chinese and all other locales use English. Choose **简体中文**
+  or **English** for a fixed language.
+- **跟随系统 / System** follows the operating system's color scheme. Choose
+  **浅色 / Light** or **深色 / Dark** for a fixed appearance.
+
+Both settings take effect immediately and are saved in this browser when
+local storage is available. Switching languages leaves running tasks and
+form entries intact. File names, user content and raw diagnostic logs keep
+their original text.
+
+Use **任务中心 / Task Center** to see the current or latest task for each tool.
+Filter by **进行中 / Running**, **等你操作 / Needs input** or **已结束 / Finished**.
+Open a row to continue or check a failure. Keep the tab and service open.
+After a reload the tab can reconnect to server jobs while their records
+remain available. Local forms and confirmation steps can reset.
 
 See the [tool guide](tools.md) for additional apps and the
 [development guide](development.md) for command options.

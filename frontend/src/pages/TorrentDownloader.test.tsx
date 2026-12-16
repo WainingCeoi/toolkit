@@ -51,13 +51,13 @@ describe('magnet resolution', () => {
     render(<TorrentDownloader />)
     await flush()
 
-    fireEvent.change(screen.getByLabelText('Magnet links'), {
+    fireEvent.change(screen.getByLabelText('磁链'), {
       target: { value: `magnet:?xt=urn:btih:${INFOHASH}` },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Resolve' }))
+    fireEvent.click(screen.getByRole('button', { name: '获取文件列表' }))
     await flush()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    fireEvent.click(screen.getByRole('button', { name: '丢弃' }))
     await flush()
     expect(apiMock.torrentDiscard).toHaveBeenCalledWith(INFOHASH)
   })
@@ -95,7 +95,7 @@ describe('device selection', () => {
     rerender(page(true))
     await flush()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Change device' }))
+    fireEvent.click(screen.getByRole('button', { name: '切换设备' }))
     fireEvent.click(screen.getAllByRole('radio')[1]!)
     await flush()
     await flush()

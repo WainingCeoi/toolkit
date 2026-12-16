@@ -9,6 +9,15 @@ export interface JobItem {
   pct: number
   state: JobItemState
   error: string | null
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface JobProgress {
+  phase: string
+  current?: number
+  total?: number
+  index?: number
 }
 
 interface JobBase {
@@ -17,6 +26,9 @@ interface JobBase {
   message: string
   items: JobItem[]
   created_at: string
+  finished_at?: string | null
+  cancelling?: boolean
+  progress?: JobProgress | null
 }
 
 /** cancelled, failed and running carry `R | null`: workers may publish partial results. */

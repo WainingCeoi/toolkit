@@ -1,257 +1,117 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router'
-import { api, retryingLoad } from './api'
-import {
-  GROUP_DESCRIPTIONS,
-  groupTools,
-  TOOL_DETAILS,
-  toolTitle,
-  type ToolGroup,
-} from './tools'
+import { GROUP_LABELS, TOOL_DETAILS, TOOL_GROUPS, toolPath, type EnabledTool, type ToolGroup } from './tools'
+import { useI18n } from './i18n'
+import { activeTask, type Task } from './tasks'
 import Icon from './components/Icon'
-import Button from './components/Button'
+import ToolIcon from './components/ToolIcon'
+import RemuxStrip from './components/RemuxStrip'
+import DocumentStrip from './components/DocumentStrip'
+import { Meter, StatusIcon } from './components/ProgressPanel'
 import EmptyState from './components/EmptyState'
-import type { Category, Health } from './types/api'
 
-const DEPENDENCIES: {
-  key: keyof Omit<Health, 'ok'>
-  label: string
-  tool: string
-  path: string
-}[] = [
-  { key: 'ffmpeg', label: 'FFmpeg', tool: 'Video processing', path: '/tools/remux' },
-  { key: 'soffice', label: 'LibreOffice', tool: 'Word to PDF', path: '/tools/doc-to-pdf' },
-]
+const shortcuts = ['remux', 'doc-to-markdown', 'file-gatherer', 'cache-purge']
 
-export default function Home({
-  categories,
-  toolsError,
-  toolsLoaded,
-  openTabs,
-}: {
-  categories: Category[]
-  toolsError: string | null
-  toolsLoaded: boolean
-  openTabs: string[]
-}) {
-  const [health, setHealth] = useState<Health | null>(null)
-  const [query, setQuery] = useState('')
-  const [selectedGroup, setSelectedGroup] = useState<ToolGroup | 'All tools'>('All tools')
-  const groups = useMemo(() => groupTools(categories), [categories])
-  const toolCount = categories.reduce((total, category) => total + category.tools.length, 0)
-  const enabled = new Set(
-    categories.flatMap((category) => category.tools.map((tool) => tool.slug)),
-  )
-  const recent = openTabs
-    .filter((slug) => enabled.has(slug))
-    .slice(-4)
-    .reverse()
-  const visible = groups
-    .filter((group) => selectedGroup === 'All tools' || group.name === selectedGroup)
-    .flatMap((group) => group.tools)
-    .filter((tool) =>
-      `${toolTitle(tool.slug, tool.title)} ${TOOL_DETAILS[tool.slug]?.description} ${tool.description}`
-        .toLowerCase()
-        .includes(query.trim().toLowerCase()),
-    )
-
-  useEffect(() => {
-    const loader = retryingLoad(
-      () => api.health(),
-      setHealth,
-      () => setHealth(null),
-    )
-    window.addEventListener('focus', loader.reload)
-    return () => {
-      loader.stop()
-      window.removeEventListener('focus', loader.reload)
-    }
-  }, [])
-
+function TaskList({ tasks, empty }: { tasks: Task[]; empty: string }) {
+  const { t } = useI18n()
+  if (!tasks.length) {
+    return <EmptyState icon="activity" title={empty}><Link to="/library">{t('前往工具库，开始新任务', 'Start a task from the tool library')}</Link></EmptyState>
+  }
   return (
-    <div className="home">
-      <div className="bench-head">
-        <div>
-          <div className="eyebrow">THE EVERYDAY WORKSPACE</div>
-          <h1>
-            A little less busywork<span>.</span>
-          </h1>
-          <p>
-            Small tools for the things that take too long.<br />
-            Process media, tidy files, and make documents work for you.
-          </p>
+    <section className="task-list" aria-label={t('任务列表', 'Task list')}>
+      {tasks.map(({ slug, title, subject, status, job, progress }) => {
+        const name = t(...TOOL_DETAILS[slug].title)
+        const action = status === 'running' ? t('查看进度', 'View progress')
+          : status === 'waiting' ? t('继续操作', 'Continue') : t('查看结果', 'View results')
+        return (
+          <Link className="task-row" key={slug} to={toolPath(slug)}>
+            <span className="tool-identity">
+              <ToolIcon slug={slug} />
+              <span><strong title={subject}>{subject || name}</strong>{subject && <small>{name}</small>}</span>
+            </span>
+            <span className="task-overview">
+              <span><StatusIcon status={status} />{title}</span>
+              {job && slug === 'remux' && status === 'running' && <RemuxStrip items={job.items} />}
+              {job && (slug === 'doc-to-pdf' || slug === 'doc-to-markdown') && <DocumentStrip job={job} />}
+              {progress && status === 'running' && <Meter label={title} {...progress} />}
+            </span>
+            <span className={'task-action' + (status === 'waiting' ? ' needs-action' : '')}>{action}<Icon name="chevron" size={14} /></span>
+          </Link>
+        )
+      })}
+    </section>
+  )
+}
+
+export function TaskCenter({ tasks }: { tasks: Task[] }) {
+  const { t } = useI18n()
+  const [filter, setFilter] = useState(0)
+  const sets = [tasks, tasks.filter(t => t.status === 'running'), tasks.filter(t => t.status === 'waiting'), tasks.filter(t => !activeTask(t))]
+  return (
+    <>
+      <header className="page-head"><h1>{t('任务中心', 'Task Center')}</h1></header>
+      <div className="row space-between">
+        <div className="filter-group" role="group" aria-label={t('按状态筛选', 'Filter by status')}>
+          {[t('全部', 'All'), t('进行中', 'Running'), t('等你操作', 'Needs input'), t('已结束', 'Finished')].map((name, i) =>
+            <button key={i} aria-pressed={filter === i} onClick={() => setFilter(i)}>{name} {sets[i].length}</button>
+          )}
         </div>
-        <div className="home-local">
-          <Icon name="shield" size={22} />
-          <span>
-            Runs on your Mac<strong>Your tools, close at hand.</strong>
-          </span>
-        </div>
+        <Link className="btn sm" to="/library"><Icon name="plus" size={15} />{t('新建任务', 'New task')}</Link>
       </div>
+      <TaskList tasks={sets[filter]} empty={t('当前没有这类任务', 'No tasks in this view')} />
+      <p className="hint">{t('这里显示每个工具的最近一次任务。切换工具时任务会继续，请保持 Toolkit 窗口和服务开启。', 'Each tool shows its latest task. Tasks continue when you switch tools. Keep this window and the Toolkit service open.')}</p>
+    </>
+  )
+}
 
-      {recent.length > 0 && (
-        <div className="continue-row">
-          <span>
-            <Icon name="clock" size={15} /> Continue working
-          </span>
-          <div>
-            {recent.map((slug) => (
-              <Link key={slug} to={`/tools/${slug}`}>
-                <Icon name={TOOL_DETAILS[slug]?.icon ?? 'toolkit'} size={15} />
-                {toolTitle(slug)}
-                <Icon name="arrow" size={13} />
-              </Link>
-            ))}
-          </div>
-        </div>
-      )}
+export function Library({ tools }: { tools: EnabledTool[] }) {
+  const { t } = useI18n()
+  const [group, setGroup] = useState<ToolGroup | 'all'>('all')
+  const options = ['all', ...TOOL_GROUPS.filter(g => tools.some(tool => tool.group === g))] as const
+  return (
+    <>
+      <header className="page-head"><h1>{t('工具库', 'Tool Library')}</h1></header>
+      <div className="filter-group" role="group" aria-label={t('工具分类', 'Tool categories')}>
+        {options.map(g => (
+          <button key={g} aria-pressed={g === group} onClick={() => setGroup(g)}>
+            {g === 'all' ? t('全部 ', 'All ') + tools.length : t(GROUP_LABELS[g][0], GROUP_LABELS[g][1])}
+          </button>
+        ))}
+      </div>
+      <div className="library-grid">
+        {tools.filter(tool => group === 'all' || tool.group === group).map(tool => (
+          <Link key={tool.slug} to={toolPath(tool.slug)} className="tool-identity">
+            <ToolIcon slug={tool.slug} />
+            <span><strong>{tool.title}</strong><small>{tool.description}</small></span>
+            <Icon name="chevron" size={15} />
+          </Link>
+        ))}
+      </div>
+    </>
+  )
+}
 
-      <section className="library" aria-labelledby="library-title">
-        <div className="library-heading">
-          <h2 id="library-title">
-            Your tools <span>{toolsLoaded ? toolCount : '–'}</span>
-          </h2>
-          <span>Pick a tool. Make room for more.</span>
-        </div>
-        <div className="library-toolbar">
-          <div className="category-tabs" role="group" aria-label="Filter tools by category">
-            {(['All tools', ...groups.map((group) => group.name)] as const).map((group) => (
-              <button
-                key={group}
-                type="button"
-                className={selectedGroup === group ? 'active' : ''}
-                aria-pressed={selectedGroup === group}
-                onClick={() => setSelectedGroup(group)}
-              >
-                {group}
-              </button>
-            ))}
-          </div>
-          <div className="library-search">
-            <Icon name="search" size={17} />
-            <input
-              aria-label="Search tool library"
-              placeholder="Search tools…"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            {query && (
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label="Clear search"
-                onClick={() => setQuery('')}
-              >
-                <Icon name="close" size={14} />
-              </Button>
-            )}
-          </div>
-        </div>
-        {toolsError && categories.length === 0 ? (
-          <div className="note error" role="alert">
-            Unable to connect to Toolkit. Retrying automatically…
-          </div>
-        ) : !toolsLoaded ? (
-          <div className="library-loading" aria-label="Loading tools" aria-busy="true">
-            {Array.from({ length: 6 }, (_, i) => (
-              <div key={i} className="card-skeleton">
-                <span />
-                <span />
-                <span />
-              </div>
-            ))}
-          </div>
-        ) : categories.length === 0 ? (
-          <EmptyState icon="toolkit" title="No tools enabled">
-            Enable tools in your local Toolkit configuration to add them to this workspace.
-          </EmptyState>
-        ) : (
-          <>
-            {selectedGroup !== 'All tools' && (
-              <p className="category-description">{GROUP_DESCRIPTIONS[selectedGroup]}</p>
-            )}
-            <div className="drawer-grid">
-              {visible.map((tool) => {
-                const detail = TOOL_DETAILS[tool.slug]
-                return (
-                  <Link
-                    key={tool.slug}
-                    to={`/tools/${tool.slug}`}
-                    className={`drawer tone-${detail?.group.toLowerCase()}`}
-                  >
-                    <div className="drawer-top">
-                      <span className="card-icon">
-                        <Icon name={detail?.icon ?? 'toolkit'} size={23} />
-                      </span>
-                      <Icon name="arrow" size={17} className="drawer-arrow" />
-                    </div>
-                    <h3>{toolTitle(tool.slug, tool.title)}</h3>
-                    <p>{detail?.description ?? tool.description}</p>
-                    <div className="drawer-footer">
-                      <span className="category-badge">{detail?.group}</span>
-                      <span>{detail?.tag}</span>
-                    </div>
-                  </Link>
-                )
-              })}
-            </div>
-            {visible.length === 0 && (
-              <EmptyState icon="search" title="No tools found">
-                Try a different search or category.<br />
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setQuery('')
-                    setSelectedGroup('All tools')
-                  }}
-                >
-                  Reset filters
-                </Button>
-              </EmptyState>
-            )}
-            <div className="library-footnote">
-              <Icon name="grid" size={15} />
-              <span>Switch freely between tools. Your inputs and running tasks stay with you.</span>
-              <kbd>/</kbd>
-              <span>to find a tool</span>
-            </div>
-          </>
-        )}
+export default function Home({ tools, tasks }: { tools: EnabledTool[]; tasks: Task[] }) {
+  const { t } = useI18n()
+  const ordered = [...tools].sort((a, b) =>
+    (shortcuts.indexOf(a.slug) < 0 ? 4 : shortcuts.indexOf(a.slug)) -
+    (shortcuts.indexOf(b.slug) < 0 ? 4 : shortcuts.indexOf(b.slug)))
+  const recent = [...tasks].sort((a, b) => Number(activeTask(b)) - Number(activeTask(a))).slice(0, 4)
+  return (
+    <>
+      <header className="page-head"><h1>{t('工作台', 'Workspace')}</h1></header>
+      <section className="shortcuts" aria-label={t('常用工具', 'Quick access')}>
+        {ordered.slice(0, 4).map(tool => (
+          <Link key={tool.slug} to={toolPath(tool.slug)}>
+            <ToolIcon slug={tool.slug} />{tool.title}
+          </Link>
+        ))}
       </section>
-
-      {toolCount > 0 && (
-        <section className="workspace-status" aria-labelledby="workspace-status-title">
-          <div className="status-heading">
-            <Icon name="monitor" size={20} />
-            <div>
-              <h2 id="workspace-status-title">Workspace essentials</h2>
-              <p>Apps that power your conversion tools.</p>
-            </div>
-          </div>
-          <div className="dependency-list">
-            {DEPENDENCIES
-              .filter((dependency) => enabled.has(dependency.path.split('/').pop() ?? ''))
-              .map(({ key, label, tool, path }) => (
-                <Link key={key} to={path} className="dependency">
-                  <span
-                    className={`status-dot ${health ? health[key] ? 'ready' : 'missing' : ''}`}
-                  />
-                  <div>
-                    <strong>{label}</strong>
-                    <span>{tool}</span>
-                  </div>
-                  <span className={health && !health[key] ? 'dependency-missing' : ''}>
-                    {health
-                      ? health[key] ? 'Ready' : 'Setup needed'
-                      : 'Checking…'}
-                  </span>
-                  <Icon name="chevron" size={13} />
-                </Link>
-              ))}
-          </div>
-        </section>
-      )}
-    </div>
+      <div className="row space-between recent-head">
+        <h2>{t('最近任务', 'Recent tasks')}</h2>
+        <Link to="/jobs" className="quiet-link">{t('查看全部', 'View all')} <Icon name="chevron" size={14} /></Link>
+      </div>
+      <TaskList tasks={recent} empty={t('还没有任务', 'No tasks yet')} />
+    </>
   )
 }

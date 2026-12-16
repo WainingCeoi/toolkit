@@ -195,7 +195,7 @@ def batch_to_pdf(soffice, docx_paths, out_dir, is_cancelled=None, poll=0.5):
                 raise subprocess.TimeoutExpired(cmd, timeout)
 
 
-def convert_batch(named_files, on_progress, soffice, is_cancelled=None):
+def convert_batch(named_files, on_progress, on_failure, soffice, is_cancelled=None):
     """Clean and convert (name, bytes) uploads to a zip of PDFs."""
     done, failed, zip_bytes = [], [], None
     total = len(named_files)
@@ -211,8 +211,11 @@ def convert_batch(named_files, on_progress, soffice, is_cancelled=None):
             if is_cancelled is not None and is_cancelled():
                 break
             on_progress(
-                int(idx / total * 50),
                 f"Cleaning {idx + 1}/{total} — {name}…",
+                phase="clean",
+                current=idx + 1,
+                total=total,
+                index=idx,
             )
             stem = Path(name).stem
             try:
@@ -223,9 +226,14 @@ def convert_batch(named_files, on_progress, soffice, is_cancelled=None):
                 jobs.append((idx, cleaned, f"{stem}.pdf", name))
             except Exception as e:
                 failed.append((idx, name, str(e)))
+                on_failure(idx, str(e))
 
         if jobs:
-            on_progress(50, f"Converting {len(jobs)} file(s) with LibreOffice…")
+            on_progress(
+                f"Converting {len(jobs)} file(s) with LibreOffice…",
+                phase="batch",
+                total=len(jobs),
+            )
             # A LibreOffice timeout or cancel keeps whatever PDFs it made; rest fail.
             try:
                 result = batch_to_pdf(
@@ -238,17 +246,22 @@ def convert_batch(named_files, on_progress, soffice, is_cancelled=None):
             with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
                 for i, (idx, cleaned, arcname, name) in enumerate(jobs):
                     on_progress(
-                        50 + int((i + 1) / len(jobs) * 50),
                         f"Bundling {i + 1}/{len(jobs)} — {arcname}…",
+                        phase="zip",
+                        current=i + 1,
+                        total=len(jobs),
+                        index=idx,
                     )
                     produced = out_dir / f"{cleaned.stem}.pdf"
                     if produced.exists():
                         archive.write(produced, arcname)
                         done.append((idx, arcname))
                     else:
-                        failed.append((idx, name, stderr or "no PDF produced"))
+                        error = stderr or "no PDF produced"
+                        failed.append((idx, name, error))
+                        on_failure(idx, error)
             if done:
                 zip_bytes = buffer.getvalue()
 
-    on_progress(100, f"Converted {len(done)}/{total} file(s).")
+    on_progress(f"Converted {len(done)}/{total} file(s).", phase="finish")
     return zip_bytes, done, failed

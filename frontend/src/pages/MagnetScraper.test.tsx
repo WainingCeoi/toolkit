@@ -49,15 +49,15 @@ function page(value = context()) {
 }
 
 function cutoffInput() {
-  return screen.getByLabelText('Last watched video URL') as HTMLInputElement
+  return screen.getByLabelText('上次观看的视频网址') as HTMLInputElement
 }
 
 function autoButton() {
-  return screen.getByRole('button', { name: /Find new magnet links/ }) as HTMLButtonElement
+  return screen.getByRole('button', { name: /开始采集/ }) as HTMLButtonElement
 }
 
 function openSettings() {
-  fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  fireEvent.click(screen.getByRole('button', { name: '采集设置' }))
 }
 
 afterEach(() => {
@@ -82,7 +82,7 @@ it('refreshes an advanced cutoff after a run without replacing unsaved settings'
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
   await act(async () => refresh.resolve(response(advancedConfig)))
   expect(cutoffInput().value).toBe('https://videos.example/watch/draft')
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  fireEvent.click(screen.getByRole('button', { name: '取消' }))
   openSettings()
   expect(cutoffInput().value).toBe(advancedConfig.cutoff_video)
 })
