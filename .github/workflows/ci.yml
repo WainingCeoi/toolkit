@@ -16,7 +16,6 @@ concurrency:
 jobs:
   checks:
     name: Tests, lint, types, and build
-    # Photos Library Filter tests exercise macOS copyfile and extended attributes.
     runs-on: macos-15
     timeout-minutes: 15
     steps:
