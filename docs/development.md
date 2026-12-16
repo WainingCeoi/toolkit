@@ -62,9 +62,11 @@ Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` for one suite and its checks.
 positive integer sets the worker limit, and `TEST_WORKERS=0` runs serially.
 Pytest always runs serially.
 
-[GitHub Actions](../.github/workflows/ci.yml) runs `make test` on pull requests,
-pushes to `main`, and manual runs from the repository's Actions tab.
+[GitHub Actions](../.github/workflows/ci.yml) runs `make test` on Ubuntu 24.04
+for pull requests, pushes to `main`, and manual runs from the Actions tab.
+Run the same full suite locally on your Mac before committing. The automated
+checks do not verify compatibility with the native Photos or WhatsApp databases.
 
 When upgrading `backend/.python-version`, update the uv version pinned in
 `.github/workflows/ci.yml` in the same change. Choose a uv release whose download
-catalog includes the new Python version for the macOS runner.
+catalog includes the new Python version for Linux x86-64 and Apple silicon Macs.
