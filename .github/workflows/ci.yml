@@ -16,7 +16,7 @@ concurrency:
 jobs:
   checks:
     name: Tests, lint, types, and build
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Check out repository
