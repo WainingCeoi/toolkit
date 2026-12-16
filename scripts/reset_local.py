@@ -216,8 +216,9 @@ def _verify_rebuild_paths(root: Path, plan: dict[str, Deletion]) -> None:
         "backend/src",
         "backend/uv.lock",
         "frontend/package.json",
-        "frontend/pnpm-lock.yaml",
-        "frontend/pnpm-workspace.yaml",
+        "frontend/.bun-version",
+        "frontend/bun.lock",
+        "frontend/bunfig.toml",
         "scripts",
     ):
         if _will_remove(plan, Path(needed)):

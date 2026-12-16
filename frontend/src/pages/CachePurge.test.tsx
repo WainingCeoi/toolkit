@@ -1,18 +1,17 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'bun:test'
 import { JobsContext } from '../jobs'
 import CachePurge from './CachePurge'
 
 afterEach(() => {
   cleanup()
-  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 it('invalidates the delete preview when patterns change', async () => {
-  const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
     scan_id: 'scan1', files: ['/tmp/a.log'], errors: [], total_bytes: 4, rejected_tokens: [],
   }), { headers: { 'Content-Type': 'application/json' } }))
-  vi.stubGlobal('fetch', fetchMock)
   render(
     <JobsContext.Provider value={{ jobs: {}, track: async () => null, dismiss: () => {} }}>
       <CachePurge />

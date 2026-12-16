@@ -211,7 +211,7 @@ textarea.control { resize: vertical; min-height: 110px; line-height: 1.7; font-f
 .dep-current-targets { font-size: 13px; color: var(--muted); }
 .dep-current-targets > strong { color: var(--teal-text); }
 .dep-current-targets ul { list-style: none; margin: 5px 0 0; padding: 0; }
-.dep-current-targets li { display: flex; flex-wrap: wrap; gap: 2px 8px; padding: 3px 0; overflow-wrap: anywhere; }
+.dep-current-targets li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 3px 0; overflow-wrap: anywhere; }
 .dep-current-targets li span { font: 11px var(--mono); }
 .dep-current-targets li small { color: var(--faint); font-size: 12px; text-transform: uppercase; }
 .dep-apply-section { display: block; margin-top: 3px; color: var(--faint); font: 10px var(--mono); }

@@ -47,12 +47,14 @@ export function JobsProvider({ children }: { children: ReactNode }) {
     if (followed.current.has(id)) return null
     followed.current.add(id)
     // Register the ID before the first SSE event, including when restoring the page.
-    const initial = pending(id, toolPath)
+    let latest = pending(id, toolPath).snapshot
     const update = (snapshot: AnyJob) => {
-      setJobs(prev => ({
-        ...prev,
-        [id]: { toolPath, snapshot: { ...initial.snapshot, sync: undefined, ...snapshot } },
-      }))
+      // Eviction mid-stream sends a short failure event without the job ID.
+      if (snapshot.state === 'failed' && !snapshot.id) {
+        snapshot = { ...latest, state: 'failed', sync: 'lost', error: snapshot.error }
+      }
+      latest = snapshot
+      setJobs(prev => ({ ...prev, [id]: { toolPath, snapshot } }))
     }
     const disconnected = () => {
       setJobs(prev => {
@@ -75,15 +77,15 @@ export function JobsProvider({ children }: { children: ReactNode }) {
         disconnected()
       }
     } else {
-      update(initial.snapshot)
+      update(latest)
     }
 
     try {
       return await followJob<unknown>(id, update, disconnected)
     } catch (err) {
-      const error = err instanceof ApiError && err.status === 404
-        ? 'This job is no longer available.' : (err as Error).message
-      update({ ...initial.snapshot, sync: undefined, state: 'failed', error })
+      const lost = err instanceof ApiError && err.status === 404
+      const error = lost ? 'This job is no longer available.' : (err as Error).message
+      update({ ...latest, sync: lost ? 'lost' : undefined, state: 'failed', error })
       return null
     }
   }, [dismiss])

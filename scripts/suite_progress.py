@@ -8,10 +8,9 @@ import sys
 BAR_WIDTH = 20
 
 
-def read_progress(path, frontend):
+def read_pytest_progress(path):
     total = None
     completed = tests = failed = 0
-    files = set()
     try:
         lines = path.read_bytes().split(b"\n")
     except OSError:
@@ -37,12 +36,7 @@ def read_progress(path, frontend):
             or not 0 <= failures <= cases
         ):
             continue
-        if frontend:
-            file = event.get("file")
-            if not isinstance(file, str) or file in files:
-                continue
-            files.add(file)
-        elif cases != 1:
+        if cases != 1:
             continue
         completed += 1
         tests += cases
@@ -50,8 +44,22 @@ def read_progress(path, frontend):
     return completed, total, tests, failed
 
 
+def read_bun_progress(path, files):
+    # Parallel workers may print the same file header again between cases.
+    # Progress is best-effort. Bun's exit code decides whether the suite passed.
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return 0, len(files), 0, 0
+    seen = {line[:-1] for line in lines if line.endswith(":")}
+    passed = sum(line.startswith("(pass)") for line in lines)
+    failed = sum(line.startswith("(fail)") for line in lines)
+    return len(seen & files), len(files), passed + failed, failed
+
+
 class ProgressDisplay:
-    def __init__(self, reports):
+    def __init__(self, reports, files):
+        self.files = files
         self.reports = reports
         self.tty = sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
         self.lines = []
@@ -65,9 +73,14 @@ class ProgressDisplay:
         lines = []
         for name, status in statuses.items():
             frontend = name == "frontend"
-            completed, total, tests, failed = read_progress(
-                self.reports / f"{name}.jsonl", frontend
-            )
+            if frontend:
+                completed, total, tests, failed = read_bun_progress(
+                    self.reports / "frontend.log", self.files
+                )
+            else:
+                completed, total, tests, failed = read_pytest_progress(
+                    self.reports / "backend.jsonl"
+                )
             count = f"{completed}/{total if total is not None else '--'}"
             if frontend:
                 count += f" files · {tests} tests"

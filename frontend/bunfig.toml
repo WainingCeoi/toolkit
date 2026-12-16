@@ -1,0 +1,7 @@
+[install]
+auto = "disable"
+ignoreScripts = true
+
+[test]
+root = "./src"
+preload = ["./scripts/dom.ts"]

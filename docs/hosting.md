@@ -19,7 +19,7 @@ Prepare the [dependencies](development.md#checks), then run these commands from
 the project root to serve the built frontend and API on your network.
 
 ```bash
-(cd frontend && pnpm run build)
+(cd frontend && bun run build)
 (cd backend && uv run --no-sync python -m toolkit_api.host)
 ```
 

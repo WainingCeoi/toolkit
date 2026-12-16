@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -28,7 +29,7 @@ PYTHON = BACKEND / ".venv/bin/python"
 DEFAULT_DB = BACKEND / "data/sub.db"
 LOOPBACK = "127.0.0.1"
 APP_COMMAND = re.compile(
-    r"python[\d.]*|node(?:js)?|pnpm(?: .*)?|uv|uvicorn|vite",
+    r"python[\d.]*|bun(?: .*)?|uv|uvicorn",
     re.IGNORECASE,
 )
 JEDI_SERVER = re.compile(
@@ -72,7 +73,7 @@ def run(args, *, cwd=ROOT, env=None, capture=False, quiet=False, check=True):
 
 
 def preparation_options():
-    for command in ("uv", "pnpm", "node"):
+    for command in ("uv", "bun"):
         if not shutil.which(command):
             raise RuntimeError(
                 f"{command} is required. See docs/getting-started.md for setup."
@@ -84,28 +85,19 @@ def preparation_options():
         BACKEND / "pyproject.toml",
         BACKEND / "uv.lock",
         FRONTEND / "package.json",
-        FRONTEND / "pnpm-lock.yaml",
-        FRONTEND / "pnpm-workspace.yaml",
+        FRONTEND / ".bun-version",
+        FRONTEND / "bun.lock",
+        FRONTEND / "bunfig.toml",
     ):
         if not path.is_file():
             raise RuntimeError(f"Missing setup input {path.relative_to(ROOT)}.")
 
+    expected = (FRONTEND / ".bun-version").read_text().strip()
+    if run(["bun", "--version"], capture=True).stdout.strip() != expected:
+        raise RuntimeError(f"Use Bun {expected} on PATH. See docs/getting-started.md.")
     pin = (BACKEND / ".python-version").read_text().strip()
     # Resolve dependencies before allowing a reset so a failure preserves local data.
     run(["uv", "lock"], cwd=BACKEND, env=uv_environment())
-    # This check only compares local inputs and must work with no registry cache.
-    run(
-        [
-            "pnpm",
-            "install",
-            "--frozen-lockfile",
-            "--lockfile-only",
-            "--offline",
-            "--ignore-scripts",
-        ],
-        cwd=FRONTEND,
-        env=dict(os.environ, PNPM_CONFIG_TRUST_LOCKFILE="true"),
-    )
     return pin
 
 
@@ -164,13 +156,15 @@ def prepare(pin):
         print("Backend dependencies are up to date.")
 
     modules = FRONTEND / "node_modules"
-    # pnpm can leave unrelated packages behind in a preexisting install.
-    if modules.is_dir() and not (modules / ".modules.yaml").is_file():
-        shutil.rmtree(modules)
-    run(
-        ["pnpm", "install", "--frozen-lockfile", "--prod=false", "--optional"],
-        cwd=FRONTEND,
-    )
+    # Keep existing links to an external package store out of Bun's install.
+    if (modules / ".modules.yaml").is_file():
+        archive = ROOT / ".local-docs"
+        require_local_path(archive, directory=True)
+        archive.mkdir(exist_ok=True)
+        backup = Path(tempfile.mkdtemp(prefix="frontend-deps-", dir=archive))
+        modules.rename(backup / "node_modules")
+        print(f"Previous frontend dependencies saved in {backup}.")
+    run(["bun", "ci"], cwd=FRONTEND, env=dict(os.environ, NODE_ENV="development"))
 
 
 def port_from_env(name):
@@ -234,7 +228,7 @@ def check_idle():
             # A checkout executable is stronger evidence than a name prefix
             # on a process which merely inherited the checkout's cwd.
             local_executable = descriptor == "txt" and command.lower().startswith(
-                ("python", "node", "pnpm", "uv", "vite")
+                ("python", "bun", "uv")
             )
             app_cwd = descriptor == "cwd" and APP_COMMAND.fullmatch(command)
             database = path.name.endswith((".db", ".db-wal", ".db-shm", ".db-journal"))
@@ -408,17 +402,8 @@ def dev():
         )
         wait_ready(children, api_port, "/api/health")
         start(
-            "Vite",
-            [
-                "pnpm",
-                "run",
-                "dev",
-                "--port",
-                str(frontend_port),
-                "--strictPort",
-                "--logLevel",
-                "warn",
-            ],
+            "Bun",
+            ["bun", "run", "dev", "--port", str(frontend_port)],
             FRONTEND,
             {**env, "API_PORT": str(api_port)},
         )
@@ -439,6 +424,8 @@ def init():
 
     check_idle()
     pin = preparation_options()
+    # Validate the committed inputs before approving any reset.
+    run(["bun", "ci", "--lockfile-only", "--offline"], cwd=FRONTEND)
 
     def ready_to_reset():
         run(["uv", "python", "install", pin], cwd=BACKEND, env=uv_environment())

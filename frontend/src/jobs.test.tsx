@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'bun:test'
 import type { ReactNode } from 'react'
+import { JobsProvider } from './JobsProvider'
 import { JobsContext, useToolJob, type AnyJob, type JobsContextValue } from './jobs'
 
 const TOOL = '/tools/cache-purge'
@@ -20,6 +21,49 @@ function harness(overrides: Partial<JobsContextValue> = {}) {
 }
 
 describe('useToolJob', () => {
+  it('keeps an interrupted write visible instead of reverting to a successful dry run', async () => {
+    const tool = 'photos-library-filter'
+    const progress = { phase: 'copy', current: 1, total: 2 }
+    const job = { tool, items: [], message: '', error: null, created_at: '2026-08-10T11:00:00Z' }
+    let stream: Stream
+    class Stream extends EventTarget {
+      constructor() { super(); stream = this }
+      onerror!: () => void
+      close() {}
+    }
+    const publish = (type: string, data: unknown) =>
+      stream.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data) }))
+    const previous = globalThis.EventSource
+    Object.assign(globalThis, { EventSource: Stream })
+    const poll = vi.spyOn(window as Window, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }))
+    const { result, unmount } = renderHook(() => useToolJob('/tools/' + tool), { wrapper: JobsProvider })
+    const start = (job_id: string) => act(async () => { await result.current.start(async () => ({ job_id })) })
+    try {
+      for (const id of ['before-progress', 'copy', 'evicted']) {
+        const preview = { ...job, id: 'dry-' + id, state: 'done', result: { dry_run: true } }
+        await start(preview.id)
+        await act(async () => { publish('done', preview) })
+        expect(result.current.snapshot?.state).toBe('done')
+        await start(id)
+        expect(result.current.snapshot?.id).toBe(id)
+        await act(async () => {
+          if (id !== 'before-progress') {
+            publish('progress', { ...job, id, state: 'running', result: null, progress, created_at: '2026-08-10T12:00:00Z' })
+          }
+          if (id === 'evicted') publish('done', { state: 'failed', items: [], message: '', error: 'This job is no longer available.' })
+          else stream.onerror()
+        })
+        expect(result.current.snapshot).toMatchObject({ id, state: 'failed', sync: 'lost', result: null })
+        if (id !== 'before-progress') expect(result.current.snapshot?.progress).toEqual(progress)
+      }
+    } finally {
+      unmount()
+      globalThis.EventSource = previous
+      poll.mockRestore()
+      sessionStorage.clear()
+    }
+  })
+
   it('reports running from the click, not from the first progress frame', async () => {
     const wrapper = harness()
     let release: (value: { job_id: string }) => void = () => {}

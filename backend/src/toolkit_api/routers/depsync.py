@@ -72,7 +72,7 @@ def _exclusive_root(
 
 
 _NO_MANIFESTS = (
-    "❌ No uv projects, pnpm projects, or exact .python-version pins found. "
+    "❌ No uv, Bun or pnpm projects or exact .python-version pins found. "
     "In Git repositories, only tracked manifests and pins are scanned."
 )
 _NOT_A_REPO = (
@@ -255,10 +255,10 @@ def _run_projects(
 
 @router.post("/scan", response_model=JobStartedOut)
 def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
-    """Scan a project tree for uv and pnpm updates and exact Python pin patches.
+    """Scan for uv, Bun and pnpm updates and exact Python pin patches.
 
     Supply an absolute folder. In Git repositories, the scan only targets
-    tracked manifests and pins. It previews uv updates and refreshes pnpm
+    tracked manifests and pins. It previews uv and Bun updates and refreshes pnpm
     lockfiles. Review the job result, then pass its job_id as scan_job_id
     to POST /deps/apply.
     """
@@ -343,7 +343,7 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
     },
 )
 def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
-    """Apply reviewed uv, pnpm, and Python pin updates in a project tree.
+    """Apply reviewed uv, Bun, pnpm and Python pin updates in a project tree.
 
     Applies the completed scan named by scan_job_id for the same absolute
     folder. By default, changes are committed to Git. Set commit to false to

@@ -3,17 +3,13 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "engines": {
-    "node": "^22.22.2 || ^24.15.0 || >=26.0.0",
-    "pnpm": "^12.23.0"
-  },
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
-    "lint": "eslint .",
-    "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json"
+    "dev": "bun scripts/serve.ts dev",
+    "preview": "bun scripts/serve.ts preview",
+    "build": "bun run typecheck && rm -rf ./dist && bun build ./index.html --outdir dist --splitting --minify --production",
+    "typecheck": "bun check -p tsconfig.json && bun check -p tsconfig.tools.json",
+    "lint": "bun ./node_modules/.bin/eslint .",
+    "test": "bun test --isolate"
   },
   "dependencies": {
     "react": "^19.3.1",
@@ -24,18 +20,14 @@
     "@babel/core": "^8.1.7",
     "@babel/eslint-parser": "^8.1.7",
     "@eslint/js": "^10.0.1",
+    "@happy-dom/global-registrator": "^21.0.4",
     "@testing-library/react": "^16.3.3",
-    "@types/node": "^26.6.12",
+    "@types/bun": "^1.4.5",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
-    "globals": "^17.15.0",
-    "jsdom": "^31.3.0",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.3",
-    "vitest": "^5.1.2"
+    "globals": "^17.15.0"
   }
 }

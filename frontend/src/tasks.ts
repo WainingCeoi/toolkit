@@ -44,7 +44,7 @@ export function remuxProgress(job: AnyJob, t: Translate) {
 
 function progressFor(slug: ToolSlug, job: AnyJob, t: Translate): ProgressPanelProps {
   const syncing = syncMessage(job, t)
-  if (syncing) return { status: 'running', title: syncing }
+  if (syncing) return { status: job.state, title: syncing }
   if (job.cancelling && job.state === 'running') return { status: 'running', title: t('正在停止…', 'Stopping…') }
   if (job.state === 'failed') return { status: 'failed', title: t('任务失败', 'Task failed') }
   switch (slug) {

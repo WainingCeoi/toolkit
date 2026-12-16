@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'bun:test'
 import WhatsAppChatExporter from './WhatsAppChatExporter'
 
 const chats = [
@@ -14,12 +14,11 @@ function exportButton() {
 
 afterEach(() => {
   cleanup()
-  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 it('replaces the selected chat even when filters hide it', async () => {
-  const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({ chats }))
-  vi.stubGlobal('fetch', fetchMock)
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ chats }))
   render(<WhatsAppChatExporter />)
 
   expect(exportButton().disabled).toBe(true)
