@@ -1,4 +1,4 @@
-"""Dependency Upgrader: discovery, uv and pnpm, rewrites, git, and API."""
+"""Dependency Upgrader: discovery, uv, Bun, pnpm, rewrites, git, and API."""
 
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ def _uv_project(root, pyproject=SAMPLE_PYPROJECT, lock=SAMPLE_LOCK):
 
 
 def _npm_project(root, package=PACKAGE_JSON):
-    """Write a package.json, which the scanner treats as pnpm."""
+    """Write a package.json for a JavaScript project."""
     root.mkdir(parents=True, exist_ok=True)
     (root / "package.json").write_text(package, encoding="utf-8")
     return root
@@ -317,6 +317,56 @@ def _fake_locks(monkeypatch, *, uv_requirement=None):
 
     monkeypatch.setattr(depsync, "uv_lock_refresh", fake_uv_lock)
     monkeypatch.setattr(depsync, "pnpm_lock_refresh", lambda _: (True, "ok"))
+
+
+# --- Bun workspaces ---
+
+
+@pytest.fixture
+def bun_project(tmp_path, monkeypatch):
+    member = _npm_project(tmp_path / "packages/web")
+    (member / ".bun-version").write_text("1.4.5\n")
+    (tmp_path / "package.json").write_text('{"workspaces":["packages/*"]}')
+    lock = tmp_path / "bun.lock"
+    lock.write_bytes(b"original lock\r\n")
+    # Stand in for the registry-backed Bun CLI, including a partial lock write.
+    bun = tmp_path / "bun"
+    bun.write_text("""#!/bin/sh
+set -eu
+case "$1" in
+  update) echo '{"dependencies":{"react":"19.1.0"}}' > package.json ;;
+  install) echo "new lock" > bun.lock; test ! -f fail ;;
+  *) exit 1 ;;
+esac
+""")
+    bun.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    [manifest], _ = depsync.find_manifests(str(member))
+    return manifest, lock
+
+
+def test_bun_preview_keeps_files_intact_and_applies_only_reviewed_versions(bun_project):
+    manifest, lock = bun_project
+    preview = depsync.scan_manifest(manifest)
+    assert preview["kind"] == "bun" and not preview["error"]
+    assert manifest.path.read_text() == PACKAGE_JSON
+    assert lock.read_bytes() == b"original lock\r\n"
+
+    result = depsync.write_manifest(manifest, preview=preview)
+    assert result["written"] == 1 and result["changed"] == [manifest.path, lock]
+    assert manifest.path.read_text() == PACKAGE_JSON.replace("^18.2.0", "^19.1.0")
+    assert lock.read_text() == "new lock\n"
+    assert not list(lock.parent.rglob("pnpm-lock.yaml"))
+
+
+def test_failed_bun_install_restores_manifest_and_shared_lock(bun_project):
+    manifest, lock = bun_project
+    preview = depsync.scan_manifest(manifest)
+    (lock.parent / "fail").touch()
+    result = depsync.write_manifest(manifest, preview=preview)
+    assert result["written"] == 0 and "lock refresh failed" in result["error"]
+    assert manifest.path.read_bytes() == PACKAGE_JSON.encode()
+    assert lock.read_bytes() == b"original lock\r\n"
 
 
 # --- pnpm workspaces ---

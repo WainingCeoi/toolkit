@@ -1,4 +1,4 @@
-"""Upgrade dependencies and runtime pins in uv and pnpm projects."""
+"""Upgrade dependencies and runtime pins in uv, Bun and pnpm projects."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import queue
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import tomllib
 from collections.abc import Iterator
@@ -75,7 +76,7 @@ class Manifest:
     """A dependency manifest or runtime pin found under the scanned root."""
 
     path: Path
-    kind: str  # "uv" | "pnpm" | "python"
+    kind: str  # "uv" | "bun" | "pnpm" | "python"
     rel: str  # display path relative to the root, e.g. "backend/pyproject.toml"
     workspace: Path | None = None
     pnpm_lock: Path | None = None
@@ -168,8 +169,44 @@ def _read_package_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _js_manifest(path: Path, base: Path) -> Manifest:
+def _js_manager(folder: Path, package: dict) -> str | None:
+    manager = str(package.get("packageManager", "")).partition("@")[0]
+    if manager in ("bun", "pnpm"):
+        return manager
+    if (folder / "bun.lock").is_file() or (folder / "bun.lockb").is_file():
+        return "bun"
+    if any(
+        (folder / name).is_file() for name in (_PNPM_LOCKFILE, "pnpm-workspace.yaml")
+    ):
+        return "pnpm"
+    if (folder / ".bun-version").is_file() or (folder / "bunfig.toml").is_file():
+        return "bun"
+    return None
+
+
+def _bun_root(folder: Path, package: dict) -> Path | None:
+    """Workspace members update the shared lock, even with a local Bun pin."""
+    manager = _js_manager(folder, package)
+    if manager == "pnpm":
+        return None
+    root = folder
+    while root != root.parent and not (root / ".git").exists():
+        root = root.parent
+        parent = _read_package_json(root / "package.json")
+        members = parent.get("workspaces")
+        if isinstance(members, dict):
+            members = members.get("packages")
+        if _workspace_contains(folder.relative_to(root), members):
+            owner = _js_manager(root, parent) or manager
+            return root if owner == "bun" else None
+    return folder if manager == "bun" else None
+
+
+def _js_manifest(path: Path, base: Path, package: dict) -> Manifest:
     folder = path.parent
+    if root := _bun_root(folder, package):
+        workspace = root if root != folder or package.get("workspaces") else None
+        return Manifest(path, "bun", str(path.relative_to(base)), workspace)
     workspace, settings = _pnpm_workspace(folder)
     lock_dir = workspace or folder
     if settings.get("sharedWorkspaceLockfile") is False:
@@ -268,7 +305,7 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
                 isinstance(data.get(table), dict) and data[table]
                 for table in _NPM_TABLES
             ):
-                found.append(_js_manifest(path, base))
+                found.append(_js_manifest(path, base, data))
         elif path.name == ".python-version":
             if path.is_symlink() or not path.is_file():
                 continue
@@ -286,12 +323,14 @@ def manifest_lock_paths(manifest: Manifest) -> set[Path]:
     folder = manifest.path.parent
     if manifest.kind == "uv":
         return {(manifest.workspace or folder) / "uv.lock"}
+    if manifest.kind == "bun":
+        return {(manifest.workspace or folder) / "bun.lock"}
     if manifest.kind == "pnpm":
         return {_pnpm_lock_path(manifest)}
     return set()
 
 
-# --- Subprocess streaming (uv lock / pnpm install) ---
+# --- Subprocess streaming ---
 
 
 def _terminate(proc: subprocess.Popen) -> None:
@@ -540,7 +579,7 @@ def apply_uv_bumps(pyproject_path: Path, bumps: list[Bump]) -> None:
     pyproject_path.write_text("\n".join(lines), encoding="utf-8", newline="")
 
 
-# --- pnpm (package.json + pnpm-lock.yaml) ---
+# --- JavaScript dependencies ---
 
 _NPM_TABLES = ("dependencies", "devDependencies", "optionalDependencies")
 _PNPM_LOCKFILE = "pnpm-lock.yaml"
@@ -548,6 +587,62 @@ _PNPM_LOCKFILE = "pnpm-lock.yaml"
 _JS_VERSION = r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?"
 _NPM_RANGE = re.compile(rf"^([~^]|>=)?\s*({_JS_VERSION})$")
 _PNPM_VERSION = re.compile(_JS_VERSION)
+
+
+def _bun_lock_error(lock: Path) -> str | None:
+    if lock.is_symlink():
+        return "Cannot update a symlinked bun.lock."
+    if not lock.exists() and lock.with_name("bun.lockb").exists():
+        return "Convert bun.lockb to bun.lock before upgrading."
+    return None
+
+
+def _bun_latest(
+    manifest: Manifest, on_message, is_cancelled
+) -> tuple[dict[str, str], str | None]:
+    """Ask Bun for exact versions in a disposable copy of registry ranges."""
+    bun = shutil.which("bun")
+    if bun is None:
+        return {}, "❌ bun is not installed or not on PATH."
+    root = manifest.workspace or manifest.path.parent
+    package = _read_package_json(manifest.path)
+    deps = {}
+    for table in _NPM_TABLES:
+        entries = package.get(table)
+        if isinstance(entries, dict):
+            for name, version in entries.items():
+                if isinstance(version, str) and _NPM_RANGE.fullmatch(version.strip()):
+                    deps[name] = version
+    if not deps:
+        return {}, None
+    try:
+        with tempfile.TemporaryDirectory(prefix="toolkit-bun-") as temporary:
+            project = Path(temporary)
+            for name in (".npmrc", "bunfig.toml"):
+                if (root / name).is_file():
+                    shutil.copyfile(root / name, project / name)
+            staged = project / "package.json"
+            staged.write_text(json.dumps({"dependencies": deps}), encoding="utf-8")
+            ok, log = _stream(
+                [
+                    bun,
+                    "update",
+                    "--latest",
+                    "--exact",
+                    "--lockfile-only",
+                    "--ignore-scripts",
+                    "--no-env-file",
+                ],
+                temporary,
+                on_message,
+                is_cancelled,
+            )
+            if not ok:
+                return {}, f"bun update failed:\n{_tail(log)}"
+            latest = json.loads(staged.read_text(encoding="utf-8"))["dependencies"]
+            return latest, None
+    except (OSError, ValueError, KeyError) as exc:
+        return {}, f"Could not preview Bun dependencies: {exc}"
 
 
 def _pnpm_install_command(manifest: Manifest) -> list[str]:
@@ -1029,13 +1124,21 @@ def scan_manifest(
         bumps = compute_uv_bumps(manifest.path, preview.versions)
         out["uv_fingerprint"] = preview.fingerprint
     else:
-        ok, log = run_pnpm_upgrade(manifest, on_message, is_cancelled)
-        if is_cancelled is not None and is_cancelled():
-            return out
-        if not ok:
-            out["error"] = f"pnpm install --lockfile-only failed:\n{_tail(log)}"
-            return out
-        latest, err = pnpm_latest(manifest)
+        if manifest.kind == "bun":
+            (lock,) = manifest_lock_paths(manifest)
+            if problem := _bun_lock_error(lock):
+                out["error"] = problem
+                return out
+            out["bun_lock"] = str(lock)
+            latest, err = _bun_latest(manifest, on_message, is_cancelled)
+        else:
+            ok, log = run_pnpm_upgrade(manifest, on_message, is_cancelled)
+            if is_cancelled is not None and is_cancelled():
+                return out
+            if not ok:
+                out["error"] = f"pnpm install --lockfile-only failed:\n{_tail(log)}"
+                return out
+            latest, err = pnpm_latest(manifest)
         if err:
             out["error"] = err
             return out
@@ -1129,7 +1232,7 @@ def write_reviewed_uv_workspace(
 
 
 def write_manifest(manifest: Manifest, *, preview: dict) -> dict:
-    """Apply a reviewed Python pin or pnpm update without committing."""
+    """Apply a reviewed Python pin or JavaScript update without committing."""
     result = _write_result(manifest)
     if preview["error"] or not preview["bumps"]:
         result["error"] = preview["error"]
@@ -1185,7 +1288,12 @@ def _write_js_manifest(
             raise ValueError(PREVIEW_STALE)
         bumps.append(Bump(**change, raw=change["old"], raw_new=change["new"]))
 
-    lock = _pnpm_lock_path(manifest)
+    (lock,) = manifest_lock_paths(manifest)
+    if manifest.kind == "bun":
+        if preview.get("bun_lock") != str(lock):
+            raise ValueError(PREVIEW_STALE)
+        if problem := _bun_lock_error(lock):
+            raise ValueError(problem)
     originals.update(
         {
             str(manifest.path): original,
@@ -1196,10 +1304,19 @@ def _write_js_manifest(
     )
 
     apply_npm_bumps(manifest.path, bumps)
-    ok, log = pnpm_lock_refresh(manifest)
+    if manifest.kind == "bun":
+        ok, log = _lock_refresh(
+            ["bun", "install", "--lockfile-only", "--ignore-scripts", "--no-env-file"],
+            str(lock.parent),
+            "bun",
+        )
+        if ok and not lock.is_file():
+            ok, log = False, "Bun did not write bun.lock."
+    else:
+        ok, log = pnpm_lock_refresh(manifest)
     if not ok:
         restore(originals)
-        result["error"] = f"pnpm lock refresh failed:\n{_tail(log)}"
+        result["error"] = f"{manifest.kind} lock refresh failed:\n{_tail(log)}"
         return result
 
     result["written"] = len(bumps)

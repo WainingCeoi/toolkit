@@ -343,8 +343,8 @@ export default function DepUpgrade() {
         ) : (
           <>
             <FolderField label={t('项目目录', 'Project folder')} value={folder} onChange={setTypedFolder} placeholder="~/Projects" startDir={folder} />
-            <p className="file-message">{t('扫描 uv、pnpm 和 .python-version 中的精确版本。扫描会刷新 pnpm 锁文件，uv 锁文件仅在应用更新时写入。',
-              'Check pinned versions in uv, pnpm and .python-version. Scanning refreshes pnpm lockfiles. Toolkit writes uv lockfiles only when you apply updates.')}</p>
+            <p className="file-message">{t('检查 uv、Bun、pnpm 依赖和 .python-version 中的精确版本。扫描会刷新 pnpm 锁文件，只有应用更新时才写入 uv.lock 和 bun.lock。',
+              'Check uv, Bun and pnpm dependencies and exact .python-version pins. Scanning refreshes pnpm lockfiles. Toolkit writes uv.lock and bun.lock only when you apply updates.')}</p>
             {options}
             <div className="row">
               <Button variant="primary" onClick={runScan} loading={running} disabled={!folder.trim() || running}>{t('扫描依赖', 'Scan dependencies')}</Button>

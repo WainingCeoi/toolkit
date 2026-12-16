@@ -12,7 +12,7 @@
 | 文件归集 | File Gatherer | Move files of selected types from nested folders into one folder. |
 | 缓存清理 | Cache Purge | Find cache and junk files, review the results, then delete them. |
 | 照片图库精简 | Photos Library Filter | Create a copy of a Photos library without its caches, preserving originals and edits. |
-| 依赖升级 | Dependency Upgrader | Review and apply uv and pnpm package updates and Python patches, with an optional commit. |
+| 依赖升级 | Dependency Upgrader | Review and apply uv, Bun and pnpm package updates and Python patches, with an optional commit. |
 | 优选 IP 订阅 | Optimized-IP Subscription | Replace server addresses in proxy configurations and generate subscription links. |
 
 ## Following a task
@@ -76,7 +76,7 @@ Outside Git repositories, the tool scans the folder recursively. Uncheck
 Scan results are grouped by project, even when you scan just one project.
 Groups with proposed updates or scan errors open by default. Expand an
 up-to-date project to see the checked files grouped by directory. **应用**
-uses the proposed updates from the whole scan. For pnpm and Python
+uses the proposed updates from the whole scan. For Bun, pnpm and Python
 pins, it writes the reviewed versions. If a reviewed entry has changed, Toolkit
 reports that file as stale and asks you to scan again.
 If the result belongs to another folder, the page prompts you to scan the
@@ -101,14 +101,24 @@ Temporary uv staging skips unreadable directories unrelated to resolution.
 Scanning refreshes pnpm lockfiles. To apply from the CLI or API, pass
 the reviewed scan's job ID as `scan_job_id` for the same folder.
 
-Each eligible `package.json` with a dependency table counts as a pnpm project.
+For JavaScript projects, install the project's package manager on `PATH`.
+Toolkit checks `packageManager` in `package.json`, then lockfiles and project
+settings. A `bun.lock`, `.bun-version` or `bunfig.toml` identifies a Bun project.
+Workspace members share their root lockfile. Convert a binary `bun.lockb`
+to `bun.lock` before upgrading. Projects with no markers keep the pnpm default.
+
+Toolkit asks `bun update --latest` for versions in a temporary directory.
+Applying the reviewed changes updates `package.json` and runs
+`bun install --lockfile-only --ignore-scripts`. It leaves `node_modules` alone.
+Run `bun ci` in the updated project to install the locked packages.
+
 Only entries in `dependencies`, `devDependencies`, and
 `optionalDependencies` written as `1.2.3`, `^1.2.3`, `~1.2.3`, or `>=1.2.3`
 are upgraded. Anything else is left unchanged and is not listed, including
 `peerDependencies`, partial versions such as `^1.2` or `1.x`, pnpm `catalog:`
 entries (and the catalog versions in `pnpm-workspace.yaml`), `workspace:`
 links, aliases, dist-tags, URLs, and compound ranges.
-For stable version declarations, pnpm upgrades use only stable releases.
+For stable version declarations, both tools use only stable releases.
 
 Dependency Upgrader checks exact Python pins in `.python-version` against
 uv's available Python versions. It proposes the newest available stable patch
