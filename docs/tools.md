@@ -108,6 +108,10 @@ Workspace members share their root lockfile. Convert a binary `bun.lockb`
 to `bun.lock` before upgrading. Projects with no markers keep the pnpm default.
 
 Toolkit asks `bun update --latest` for versions in a temporary directory.
+It skips dependencies named after the Bun workspace root or any of its members,
+even when the declared version range excludes the local version. This keeps
+upgrades from switching between local and registry packages. If a dependency
+becomes local after the scan, Toolkit marks the affected file as stale.
 Applying the reviewed changes updates `package.json` and runs
 `bun install --lockfile-only --ignore-scripts`. It leaves `node_modules` alone.
 Run `bun ci` in the updated project to install the locked packages.

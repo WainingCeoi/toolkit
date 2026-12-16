@@ -113,19 +113,25 @@ def _is_uv_project(path: Path) -> bool:
     return "project" in data or "dependency-groups" in data or "uv" in tool
 
 
-def _workspace_match(folder: Path, pattern: str) -> bool:
+def _expand_workspace_pattern(pattern: str) -> Iterator[str]:
     alternatives = re.search(r"\{([^{}]*,[^{}]*)\}", pattern)
-    if alternatives:
-        return any(
-            _workspace_match(
-                folder,
-                pattern[: alternatives.start()] + part + pattern[alternatives.end() :],
-            )
-            for part in alternatives[1].split(",")
+    if not alternatives:
+        yield pattern
+        return
+    for part in alternatives[1].split(","):
+        yield from _expand_workspace_pattern(
+            pattern[: alternatives.start()] + part + pattern[alternatives.end() :]
         )
-    return bool(pattern) and (
-        folder.full_match(pattern)
-        or (pattern.endswith("/**") and folder.full_match(pattern[:-3]))
+
+
+def _workspace_match(folder: Path, pattern: str) -> bool:
+    return any(
+        glob
+        and (
+            folder.full_match(glob)
+            or (glob.endswith("/**") and folder.full_match(glob[:-3]))
+        )
+        for glob in _expand_workspace_pattern(pattern)
     )
 
 
@@ -184,6 +190,15 @@ def _js_manager(folder: Path, package: dict) -> str | None:
     return None
 
 
+def _bun_patterns(package: dict) -> list[str]:
+    members = package.get("workspaces")
+    if isinstance(members, dict):
+        members = members.get("packages")
+    if not isinstance(members, list):
+        return []
+    return [pattern for pattern in members if isinstance(pattern, str)]
+
+
 def _bun_root(folder: Path, package: dict) -> Path | None:
     """Workspace members update the shared lock, even with a local Bun pin."""
     manager = _js_manager(folder, package)
@@ -193,10 +208,7 @@ def _bun_root(folder: Path, package: dict) -> Path | None:
     while root != root.parent and not (root / ".git").exists():
         root = root.parent
         parent = _read_package_json(root / "package.json")
-        members = parent.get("workspaces")
-        if isinstance(members, dict):
-            members = members.get("packages")
-        if _workspace_contains(folder.relative_to(root), members):
+        if _workspace_contains(folder.relative_to(root), _bun_patterns(parent)):
             owner = _js_manager(root, parent) or manager
             return root if owner == "bun" else None
     return folder if manager == "bun" else None
@@ -597,6 +609,37 @@ def _bun_lock_error(lock: Path) -> str | None:
     return None
 
 
+def _bun_workspace_names(root: Path | None) -> set[str]:
+    """Include members outside the scan and packages with no dependencies."""
+    if root is None:
+        return set()
+    package = _read_package_json(root / "package.json")
+    patterns = _bun_patterns(package)
+    # Visit only possible members and their parent directories.
+    prefixes = [
+        str(prefix)
+        for pattern in patterns
+        if not pattern.startswith("!")
+        for glob in _expand_workspace_pattern(pattern)
+        for prefix in (Path(glob), *Path(glob).parents)
+    ]
+    names = {package["name"]} if isinstance(package.get("name"), str) else set()
+    for folder, dirs, files in root.walk():
+        relative = folder.relative_to(root)
+        dirs[:] = [
+            name
+            for name in dirs
+            if name not in (".git", "node_modules")
+            and _workspace_contains(relative / name, prefixes)
+        ]
+        if "package.json" not in files or not _workspace_contains(relative, patterns):
+            continue
+        name = _read_package_json(folder / "package.json").get("name")
+        if isinstance(name, str):
+            names.add(name)
+    return names
+
+
 def _bun_latest(
     manifest: Manifest, on_message, is_cancelled
 ) -> tuple[dict[str, str], str | None]:
@@ -606,11 +649,14 @@ def _bun_latest(
         return {}, "❌ bun is not installed or not on PATH."
     root = manifest.workspace or manifest.path.parent
     package = _read_package_json(manifest.path)
+    local = _bun_workspace_names(manifest.workspace)
     deps = {}
     for table in _NPM_TABLES:
         entries = package.get(table)
         if isinstance(entries, dict):
             for name, version in entries.items():
+                if name in local:
+                    continue
                 if isinstance(version, str) and _NPM_RANGE.fullmatch(version.strip()):
                     deps[name] = version
     if not deps:
@@ -640,7 +686,7 @@ def _bun_latest(
             if not ok:
                 return {}, f"bun update failed:\n{_tail(log)}"
             latest = json.loads(staged.read_text(encoding="utf-8"))["dependencies"]
-            return latest, None
+            return {name: latest[name] for name in deps if name in latest}, None
     except (OSError, ValueError, KeyError) as exc:
         return {}, f"Could not preview Bun dependencies: {exc}"
 
@@ -1290,7 +1336,8 @@ def _write_js_manifest(
 
     (lock,) = manifest_lock_paths(manifest)
     if manifest.kind == "bun":
-        if preview.get("bun_lock") != str(lock):
+        local = _bun_workspace_names(manifest.workspace)
+        if preview.get("bun_lock") != str(lock) or any(b.name in local for b in bumps):
             raise ValueError(PREVIEW_STALE)
         if problem := _bun_lock_error(lock):
             raise ValueError(problem)

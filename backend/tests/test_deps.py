@@ -369,6 +369,25 @@ def test_failed_bun_install_restores_manifest_and_shared_lock(bun_project):
     assert lock.read_bytes() == b"original lock\r\n"
 
 
+def test_bun_cannot_replace_a_local_workspace_dependency_with_a_registry_update(
+    bun_project,
+):
+    manifest, lock = bun_project
+    original = '{"name":"web","dependencies":{"react":"^18.2.0"}}'
+    manifest.path.write_text(original)
+    preview = depsync.scan_manifest(manifest)
+    assert preview["bumps"][0]["new"] == "^19.1.0"
+
+    # A sibling outside the selected folder now satisfies the same range.
+    _npm_project(lock.parent / "packages/ui", '{"name":"react","version":"18.3.0"}')
+    current = depsync.scan_manifest(manifest)
+    assert not current["error"] and not current["bumps"]
+    result = depsync.write_manifest(manifest, preview=preview)
+    assert depsync.PREVIEW_STALE in result["error"]
+    assert manifest.path.read_text() == original
+    assert lock.read_bytes() == b"original lock\r\n"
+
+
 # --- pnpm workspaces ---
 
 
