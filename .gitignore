@@ -1,20 +1,43 @@
-# Whole-repo only — sub-project rules live in backend/.gitignore and frontend/.gitignore.
+# Local configuration, credentials and work records
+.env
+.env.local
+.env.*.local
+.claude/
+.local-docs/
+/backend/.port
 
-# OS
+# SQLite databases and BitComet pairing data
+/backend/data/
+
+# Python environments, caches and build output
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+/backend/dist/
+
+# Frontend dependencies and build output
+node_modules/
+.pnpm-store/
+*.tsbuildinfo
+/frontend/dist/
+/frontend/dist-ssr/
+
+# Test coverage
+.coverage
+/backend/htmlcov/
+/frontend/coverage/
+
+# Logs
+*.log
+pnpm-debug.log*
+
+# Editors and OS metadata
 .DS_Store
 Thumbs.db
-
-# Editors
 .idea/
 .vscode/
 *.swp
-
-# Agent scratch
-.claude/
-.local-docs/
-
-# pnpm store fallback on volumes that cannot hard link to the home store.
-.pnpm-store/
-
-.ruff_cache/
-.pytest_cache/
