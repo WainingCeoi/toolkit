@@ -76,21 +76,36 @@ tracked by Git stay eligible even if a later ignore rule matches them.
 Outside Git repositories, the tool scans the folder recursively. Uncheck
 **应用后自动提交 Git 变更** to apply updates to those projects.
 
-Scan results are grouped by project, even when you scan just one project.
-Groups with proposed updates or scan errors open by default. Expand an
-up-to-date project to see the checked files grouped by directory. **应用**
-uses the proposed updates from the whole scan. For Bun, pnpm and Python
-pins, it writes the reviewed versions. If a reviewed entry has changed, Toolkit
-reports that file as stale and asks you to scan again.
+When several projects have updates, each scan starts with none selected.
+Check the projects to upgrade or use **全选可升级项目** to select all of them.
+The **应用** button counts updates in the selected projects and stays disabled
+until you select one. If only one project has updates, it opens for review
+without a checkbox. Projects with scan errors open automatically.
+Click a project name to inspect its files without changing the selection.
+
+**应用** applies all reviewed updates in the selected projects. Git checks
+and optional commits cover those projects only. An update can also change
+a shared workspace lockfile. For Bun, pnpm and Python pins, Toolkit writes
+the reviewed versions. If a reviewed entry has changed, Toolkit reports
+that file as stale and asks you to scan again.
 If the result belongs to another folder, the page prompts you to scan the
 selected folder before applying.
 
-When the selected folder contains multiple projects, scanning and applying
-process up to four independent projects at a time. A `backend/` and `frontend/`
-pair counts as one project, including inside a shared Git repository. Each
-project keeps its usual order, including updating dependencies before changing
-Python pins. Projects that share a workspace or lockfile run in sequence.
-Optional Git commits run in order after the updates finish.
+Toolkit first finds eligible manifests and Python pins, then groups checks
+that need to run together. Independent groups run in parallel. Python's
+default thread pool sizes the scan according to the CPUs available to the
+backend. As each worker finishes, it takes the next waiting group.
+
+A project's frontend, backend and Python pin can be checked at the same time.
+Members of a uv workspace share one dependency resolution. Projects sharing
+a pnpm workspace or lockfile are checked in sequence. A pnpm lockfile refresh
+also waits its turn if it could change files while Toolkit copies a uv workspace.
+
+A `backend/` and `frontend/` pair still counts as one project for selection.
+**应用** updates up to four independent projects at a time and processes
+each project's dependencies before its Python pins. Projects that share
+a workspace or lockfile update in sequence. Optional Git commits run in
+order after the updates finish.
 
 After applying, the result shows actual version changes by project and file.
 Open the notices to see any updates that failed, and the
@@ -101,8 +116,11 @@ workspaces with all members inside the workspace root. The project’s `uv.lock`
 is written only when you select **应用** and there are uv dependency upgrades
 to apply.
 Temporary uv staging skips unreadable directories unrelated to resolution.
-Scanning refreshes pnpm lockfiles. To apply from the CLI or API, pass
-the reviewed scan's job ID as `scan_job_id` for the same folder.
+Scanning refreshes pnpm lockfiles before you choose projects. To apply from
+the [CLI](cli.md) or API, pass the reviewed scan's job ID as `scan_job_id`
+for the same folder. To limit the operation, pass `project_roots` as a
+nonempty list of exact `project.root` values from scan targets with updates.
+Omitting `project_roots` applies the entire scan.
 
 For JavaScript projects, install the project's package manager on `PATH`.
 Toolkit checks `packageManager` in `package.json`, then lockfiles and project

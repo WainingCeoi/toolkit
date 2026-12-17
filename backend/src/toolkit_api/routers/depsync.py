@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from toolkit_engine import depsync
 from toolkit_engine.runtime_releases import RuntimeReleases
@@ -25,7 +25,7 @@ router = APIRouter(prefix="/deps", tags=["deps"])
 _busy_roots: set[str] = set()
 _busy_lock = threading.Lock()
 _BUSY = "⏳ An upgrade is already running for this folder."
-_MAX_PROJECT_WORKERS = 4
+_MAX_APPLY_WORKERS = 4
 _PROJECT_COMPONENTS = {"backend", "frontend"}
 
 
@@ -88,6 +88,7 @@ class ScanIn(BaseModel):
 class ApplyIn(BaseModel):
     folder: str
     scan_job_id: str
+    project_roots: list[str] = Field(default_factory=list, min_length=1)
     commit: bool = True
     message: str | None = None  # blank falls back to depsync.COMMIT_SUBJECT
 
@@ -203,53 +204,86 @@ def _project_roots(root: Path, manifests: list[depsync.Manifest]) -> dict[Path, 
     return projects
 
 
-def _project_batches(
+def _scan_batches(
+    manifests: list[depsync.Manifest], locks: dict[depsync.Manifest, set[Path]]
+) -> list[list[depsync.Manifest]]:
+    """Only shared resolution work and live lockfile writes need a queue."""
+    uv_roots = {m.workspace or m.path.parent for m in manifests if m.kind == "uv"}
+    resources = {}
+    for manifest in manifests:
+        folder = manifest.path.parent
+        if manifest.kind == "uv":
+            # All members use the same staged resolution and fingerprint.
+            resources[manifest] = {manifest.workspace or folder}
+        elif manifest.kind == "pnpm":
+            paths = {folder, manifest.workspace or folder, *locks[manifest]}
+            # uv copies the whole tree. Don't change files under it mid-copy.
+            resources[manifest] = paths | {
+                root for root in uv_roots if any(p.is_relative_to(root) for p in paths)
+            }
+        else:
+            # Bun uses a private temporary directory. Python pins are read-only.
+            resources[manifest] = set()
+    batches = _resource_batches(resources)
+    # Start long registry lookups before local Python catalog queries.
+    return sorted(batches, key=lambda batch: batch[0].is_runtime)
+
+
+def _apply_batches(
     manifests: list[depsync.Manifest],
     projects: dict[Path, Path],
     locks: dict[depsync.Manifest, set[Path]],
-    *,
-    applying: bool = False,
 ) -> list[list[depsync.Manifest]]:
-    """Join projects that share locks or inherited uv configuration."""
-    parents = {project: project for project in projects.values()}
-
-    def leader(project: Path) -> Path:
-        while parents[project] != project:
-            project = parents[project]
-        return project
-
-    owners: dict[Path, Path] = {}
+    """Keep writes within each project and across shared resources in order."""
+    resources = {}
     uv_config_folders = {m.path.parent for m in manifests if m.kind in {"uv", "python"}}
     for manifest in manifests:
         folder = manifest.path.parent
-        project = projects[folder]
-        resources = {folder, manifest.path, *locks[manifest]}
+        paths = {projects[folder], folder, manifest.path, *locks[manifest]}
         if manifest.workspace is not None:
-            resources.add(manifest.workspace)
-        if applying and manifest.kind == "uv":
+            paths.add(manifest.workspace)
+        if manifest.kind == "uv":
             workspace = manifest.workspace or folder
             # uv staging reads ancestor manifests and interpreter pins too.
-            resources.update(
+            paths.update(
                 parent for parent in workspace.parents if parent in uv_config_folders
             )
-        for resource in resources:
-            owner = owners.setdefault(resource.resolve(), project)
-            parents[leader(project)] = leader(owner)
+        resources[manifest] = paths
+    return _resource_batches(resources)
 
-    batches: dict[Path, list[depsync.Manifest]] = {}
-    for manifest in manifests:
-        group = leader(projects[manifest.path.parent])
-        batches.setdefault(group, []).append(manifest)
+
+def _resource_batches(
+    resources: dict[depsync.Manifest, set[Path]],
+) -> list[list[depsync.Manifest]]:
+    """Join manifests that share a resource, preserving order within each batch."""
+    parents = {manifest: manifest for manifest in resources}
+
+    def leader(item: depsync.Manifest) -> depsync.Manifest:
+        while parents[item] != item:
+            item = parents[item]
+        return item
+
+    owners: dict[Path, depsync.Manifest] = {}
+    for manifest, paths in resources.items():
+        for path in paths:
+            owner = owners.setdefault(path.resolve(), manifest)
+            parents[leader(manifest)] = leader(owner)
+
+    batches: dict[depsync.Manifest, list[depsync.Manifest]] = {}
+    for manifest in resources:
+        batches.setdefault(leader(manifest), []).append(manifest)
     return list(batches.values())
 
 
-def _run_projects(
+def _run_batches(
     batches: list[list[depsync.Manifest]],
     process: Callable[[list[depsync.Manifest]], list[dict]],
+    *,
+    max_workers: int | None = None,
 ) -> list[dict]:
     if len(batches) == 1:
         return process(batches[0])
-    with ThreadPoolExecutor(max_workers=_MAX_PROJECT_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
         return [result for batch in pool.map(process, batches) for result in batch]
 
 
@@ -278,7 +312,7 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
             progress_lock = threading.Lock()
 
             def report(message: str, *, finished: bool = False) -> None:
-                # Parallel projects must publish counts in completion order.
+                # Parallel checks must publish counts in completion order.
                 nonlocal completed
                 with progress_lock:
                     if finished:
@@ -287,7 +321,7 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
                         message, phase="scan", current=completed, total=len(manifests)
                     )
 
-            def scan_project(batch: list[depsync.Manifest]) -> list[dict]:
+            def scan_batch(batch: list[depsync.Manifest]) -> list[dict]:
                 targets = []
                 uv_scans: dict[Path, depsync.UvScan] = {}
                 for manifest in batch:
@@ -315,8 +349,8 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
                     report(manifest.rel, finished=True)
                 return targets
 
-            batches = _project_batches(manifests, projects, locks)
-            targets = _run_projects(batches, scan_project)
+            batches = _scan_batches(manifests, locks)
+            targets = _run_batches(batches, scan_batch)
             if job.cancelled:
                 return None
             listed = {
@@ -346,18 +380,34 @@ def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
     """Apply reviewed uv, Bun, pnpm and Python pin updates in a project tree.
 
     Applies the completed scan named by scan_job_id for the same absolute
-    folder. By default, changes are committed to Git. Set commit to false to
-    skip commits, or set message for a custom subject. Returns per-target
-    results and commits directly.
+    folder. To limit the updates, pass project_roots with the exact project.root
+    values of one or more projects with updates. Omit it for the entire scan.
+    By default, changes are committed to Git. Set commit to false to skip commits,
+    or set message for a custom subject. Returns per-target results and commits.
     """
     manifests, err = depsync.find_manifests(req.folder)
     if err:
         raise HTTPException(status_code=400, detail=err)
     root = _root_key(req.folder)
-    preview = _scan_for_apply(req.scan_job_id, root, jobs)
-    reviewed = {(target["rel"], target["kind"]) for target in preview["targets"]}
-    # uv also checks whether the set of workspace manifests has changed.
-    manifests = [m for m in manifests if m.kind == "uv" or (m.rel, m.kind) in reviewed]
+    targets = _scan_for_apply(req.scan_job_id, root, jobs)["targets"]
+    if req.project_roots:
+        selected = set(req.project_roots)
+        eligible = {t["project"]["root"] for t in targets if t["bumps"]}
+        if not selected <= eligible:
+            raise HTTPException(
+                status_code=400,
+                detail="Select one or more projects with updates from this scan.",
+            )
+        targets = [t for t in targets if t["project"]["root"] in selected]
+
+    reviewed = {(t["rel"], t["kind"]): t for t in targets}
+    # Whole scans also detect new uv projects. For selected projects the uv
+    # fingerprint still checks all workspace members, including unselected ones.
+    manifests = [
+        m
+        for m in manifests
+        if (m.rel, m.kind) in reviewed or (m.kind == "uv" and not req.project_roots)
+    ]
 
     # Check git up front, so a non-repo never leaves manifests edited.
     if req.commit:
@@ -367,7 +417,7 @@ def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
 
     try:
         with _exclusive_root(root, manifests) as locks:
-            return _apply_manifests(manifests, req, root, locks, preview=preview)
+            return _apply_manifests(manifests, req, root, locks, reviewed=reviewed)
     except (_BusyError, _StalePreviewError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
 
@@ -390,18 +440,18 @@ def _scan_for_apply(scan_job_id: str, root: str, jobs: JobRegistry) -> dict:
 
 
 def _reviewed_uv_workspaces(
-    manifests: list[depsync.Manifest], preview: dict
+    manifests: list[depsync.Manifest], reviewed: dict[tuple[str, str], dict]
 ) -> dict[Path, list[tuple[depsync.Manifest, dict]]]:
-    reviewed = {t["rel"]: t for t in preview["targets"] if t["kind"] == "uv"}
+    reviewed_paths = {rel for rel, kind in reviewed if kind == "uv"}
     uv_targets = [manifest for manifest in manifests if manifest.kind == "uv"]
-    if reviewed.keys() != {manifest.rel for manifest in uv_targets}:
+    if reviewed_paths != {manifest.rel for manifest in uv_targets}:
         raise _StalePreviewError(depsync.UV_PREVIEW_STALE)
 
     groups: dict[Path, list[tuple[depsync.Manifest, dict]]] = {}
     fingerprints: dict[Path, str] = {}
     for manifest in uv_targets:
         workspace = manifest.workspace or manifest.path.parent
-        target = reviewed[manifest.rel]
+        target = reviewed[manifest.rel, manifest.kind]
         groups.setdefault(workspace, []).append((manifest, target))
         if target["error"]:
             continue
@@ -422,12 +472,9 @@ def _apply_manifests(
     canonical_root: str,
     locks: dict[depsync.Manifest, set[Path]],
     *,
-    preview: dict,
+    reviewed: dict[tuple[str, str], dict],
 ) -> ApplyOut:
-    reviewed_uv = _reviewed_uv_workspaces(manifests, preview)
-    reviewed = {
-        (target["rel"], target["kind"]): target for target in preview["targets"]
-    }
+    reviewed_uv = _reviewed_uv_workspaces(manifests, reviewed)
 
     def turn(target: depsync.Manifest, uv_order: dict[Path, int]) -> tuple[bool, int]:
         workspace = target.workspace or target.path.parent
@@ -463,8 +510,8 @@ def _apply_manifests(
         return results
 
     projects = _project_roots(Path(canonical_root), manifests)
-    batches = _project_batches(manifests, projects, locks, applying=True)
-    write_order = _run_projects(batches, apply_project)
+    batches = _apply_batches(manifests, projects, locks)
+    write_order = _run_batches(batches, apply_project, max_workers=_MAX_APPLY_WORKERS)
 
     # Keep commit order deterministic across batches.
     uv_order = {workspace: rank for rank, workspace in enumerate(reviewed_uv)}
