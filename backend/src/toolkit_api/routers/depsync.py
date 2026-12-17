@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from toolkit_engine import depsync
 from toolkit_engine.runtime_releases import RuntimeReleases
@@ -88,6 +88,7 @@ class ScanIn(BaseModel):
 class ApplyIn(BaseModel):
     folder: str
     scan_job_id: str
+    project_roots: list[str] = Field(default_factory=list, min_length=1)
     commit: bool = True
     message: str | None = None  # blank falls back to depsync.COMMIT_SUBJECT
 
@@ -346,18 +347,34 @@ def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
     """Apply reviewed uv, Bun, pnpm and Python pin updates in a project tree.
 
     Applies the completed scan named by scan_job_id for the same absolute
-    folder. By default, changes are committed to Git. Set commit to false to
-    skip commits, or set message for a custom subject. Returns per-target
-    results and commits directly.
+    folder. To limit the updates, pass project_roots with the exact project.root
+    values of one or more projects with updates. Omit it for the entire scan.
+    By default, changes are committed to Git. Set commit to false to skip commits,
+    or set message for a custom subject. Returns per-target results and commits.
     """
     manifests, err = depsync.find_manifests(req.folder)
     if err:
         raise HTTPException(status_code=400, detail=err)
     root = _root_key(req.folder)
-    preview = _scan_for_apply(req.scan_job_id, root, jobs)
-    reviewed = {(target["rel"], target["kind"]) for target in preview["targets"]}
-    # uv also checks whether the set of workspace manifests has changed.
-    manifests = [m for m in manifests if m.kind == "uv" or (m.rel, m.kind) in reviewed]
+    targets = _scan_for_apply(req.scan_job_id, root, jobs)["targets"]
+    if req.project_roots:
+        selected = set(req.project_roots)
+        eligible = {t["project"]["root"] for t in targets if t["bumps"]}
+        if not selected <= eligible:
+            raise HTTPException(
+                status_code=400,
+                detail="Select one or more projects with updates from this scan.",
+            )
+        targets = [t for t in targets if t["project"]["root"] in selected]
+
+    reviewed = {(t["rel"], t["kind"]): t for t in targets}
+    # Whole scans also detect new uv projects. For selected projects the uv
+    # fingerprint still checks all workspace members, including unselected ones.
+    manifests = [
+        m
+        for m in manifests
+        if (m.rel, m.kind) in reviewed or (m.kind == "uv" and not req.project_roots)
+    ]
 
     # Check git up front, so a non-repo never leaves manifests edited.
     if req.commit:
@@ -367,7 +384,7 @@ def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
 
     try:
         with _exclusive_root(root, manifests) as locks:
-            return _apply_manifests(manifests, req, root, locks, preview=preview)
+            return _apply_manifests(manifests, req, root, locks, reviewed=reviewed)
     except (_BusyError, _StalePreviewError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
 
@@ -390,18 +407,18 @@ def _scan_for_apply(scan_job_id: str, root: str, jobs: JobRegistry) -> dict:
 
 
 def _reviewed_uv_workspaces(
-    manifests: list[depsync.Manifest], preview: dict
+    manifests: list[depsync.Manifest], reviewed: dict[tuple[str, str], dict]
 ) -> dict[Path, list[tuple[depsync.Manifest, dict]]]:
-    reviewed = {t["rel"]: t for t in preview["targets"] if t["kind"] == "uv"}
+    reviewed_paths = {rel for rel, kind in reviewed if kind == "uv"}
     uv_targets = [manifest for manifest in manifests if manifest.kind == "uv"]
-    if reviewed.keys() != {manifest.rel for manifest in uv_targets}:
+    if reviewed_paths != {manifest.rel for manifest in uv_targets}:
         raise _StalePreviewError(depsync.UV_PREVIEW_STALE)
 
     groups: dict[Path, list[tuple[depsync.Manifest, dict]]] = {}
     fingerprints: dict[Path, str] = {}
     for manifest in uv_targets:
         workspace = manifest.workspace or manifest.path.parent
-        target = reviewed[manifest.rel]
+        target = reviewed[manifest.rel, manifest.kind]
         groups.setdefault(workspace, []).append((manifest, target))
         if target["error"]:
             continue
@@ -422,12 +439,9 @@ def _apply_manifests(
     canonical_root: str,
     locks: dict[depsync.Manifest, set[Path]],
     *,
-    preview: dict,
+    reviewed: dict[tuple[str, str], dict],
 ) -> ApplyOut:
-    reviewed_uv = _reviewed_uv_workspaces(manifests, preview)
-    reviewed = {
-        (target["rel"], target["kind"]): target for target in preview["targets"]
-    }
+    reviewed_uv = _reviewed_uv_workspaces(manifests, reviewed)
 
     def turn(target: depsync.Manifest, uv_order: dict[Path, int]) -> tuple[bool, int]:
         workspace = target.workspace or target.path.parent

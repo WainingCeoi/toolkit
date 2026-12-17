@@ -72,6 +72,7 @@ interface ProjectScan {
 
 function groupProjects(root: string, targets: (ScanTarget & { written?: number })[]): ProjectScan[] {
   const projects = new Map<string, ProjectScan>()
+  const nameCounts = new Map<string, number>()
   const fallback = { root, name: root.split('/').filter(Boolean).at(-1) ?? root }
   for (const target of targets) {
     const { root, name } = target.project ?? fallback
@@ -79,12 +80,16 @@ function groupProjects(root: string, targets: (ScanTarget & { written?: number }
     if (!project) {
       project = { root, name, updates: 0, errors: 0, details: [], current: [] }
       projects.set(root, project)
+      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1)
     }
     const updates = target.written ?? target.bumps.length
     project.updates += updates
     if (target.error) project.errors++
     const files = target.error || updates > 0 ? project.details : project.current
     files.push(target)
+  }
+  for (const project of projects.values()) {
+    if (nameCounts.get(project.name)! > 1) project.name = project.root
   }
   return [...projects.values()].sort((a, b) => Number(b.details.length > 0) - Number(a.details.length > 0))
 }
@@ -119,16 +124,20 @@ function CurrentTargets({ targets, showStatus }: { targets: ScanTarget[]; showSt
   )
 }
 
-function ProjectResult({ project, applied = false }: { project: ProjectScan; applied?: boolean }) {
+function ProjectResult({ project, applied = false, choosing = false }: {
+  project: ProjectScan
+  applied?: boolean
+  choosing?: boolean
+}) {
   const { t, errorText } = useI18n()
   const files = project.details.length + project.current.length
   return (
-    <details className="expander dep-project" open={project.details.length > 0}>
+    <details className="expander dep-project" open={project.errors > 0 || (!choosing && project.updates > 0)}>
       <summary>
         <strong className="dep-project-name" title={project.root}>{project.name}</strong>
         <span className="dep-project-counts">
           <span>{t(`${files} 份清单`, counted(files, 'manifest'))}</span>
-          {project.updates > 0 && <span>{applied
+          {project.updates > 0 && <span className="dep-project-updates">{applied
             ? t(`已应用 ${project.updates} 项`, `${project.updates} applied`)
             : t(`待更新 ${project.updates} 项`, counted(project.updates, 'update'))}</span>}
           {project.errors > 0 && <span className="dep-project-errors">{t(`${project.errors} 处异常`, counted(project.errors, 'error'))}</span>}
@@ -152,6 +161,57 @@ function ProjectResult({ project, applied = false }: { project: ProjectScan; app
   )
 }
 
+function ProjectChoices({ projects, available, selected, updates, onChange }: {
+  projects: ProjectScan[]
+  available: ProjectScan[]
+  selected: Set<string>
+  updates: number
+  onChange: (roots: Set<string>) => void
+}) {
+  const { t } = useI18n()
+  const all = selected.size === available.length
+  function toggle(root: string, checked: boolean) {
+    const next = new Set(selected)
+    if (checked) next.add(root)
+    else next.delete(root)
+    onChange(next)
+  }
+
+  return (
+    <div className="dep-choices">
+      <div className="row space-between dep-select-all">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={all}
+            ref={input => { if (input) input.indeterminate = selected.size > 0 && !all }}
+            onChange={e => onChange(new Set(e.target.checked ? available.map(p => p.root) : []))}
+          />
+          {t('全选可升级项目', 'Select all projects with updates')}
+        </label>
+        <span aria-live="polite" aria-atomic="true">
+          {t(`已选 ${selected.size} / ${available.length} 个项目`, `${selected.size} of ${available.length} projects selected`)}
+          {' · '}<strong>{t(`${updates} 项更新`, counted(updates, 'update'))}</strong>
+        </span>
+      </div>
+      {projects.map(project => (
+        <div key={project.root} className="dep-choice">
+          {project.updates > 0 && (
+            <label className="check">
+              <input
+                type="checkbox"
+                aria-label={t(`选择 ${project.name}`, `Select ${project.name}`)}
+                checked={selected.has(project.root)}
+                onChange={e => toggle(project.root, e.target.checked)}
+              />
+            </label>
+          )}
+          <ProjectResult project={project} choosing />
+        </div>
+      ))}
+    </div>
+  )
+}
 
 function ApplyReport({ result, scan }: { result: DepApplyResult; scan: DepScanResult }) {
   const { t, errorText } = useI18n()
@@ -223,6 +283,7 @@ export default function DepUpgrade() {
   const [applyError, setApplyError] = useState<{ message: string; stale: boolean } | null>(null)
   const [typedFolder, setTypedFolder] = useState<string | null>(null)
   const [submitted, setSubmitted] = useState<{ id: string; folder: string } | null>(null)
+  const [selection, setSelection] = useState<{ id: string; roots: Set<string> } | null>(null)
   const { start, snapshot, running, error, newTask } = useToolJob<DepScanResult>('/tools/dep-upgrade')
   const scan = appliedScan?.scan ?? (snapshot?.state === 'done' ? snapshot.result : null)
   const folder = typedFolder ?? scan?.root ?? ''
@@ -230,7 +291,13 @@ export default function DepUpgrade() {
   const summary = applied && applySummary(applied, t)
   const stale = applyError?.stale || (!applied && scan && folder !== scan.root
     && !(submitted?.id === snapshot?.id && folder === submitted?.folder))
-  const canApply = Boolean(scan?.total_bumps && !stale && !running && !applying && !applied)
+  const projects = scan ? groupProjects(scan.root, scan.targets) : []
+  const available = projects.filter(project => project.updates > 0)
+  const choosing = available.length > 1
+  const selected = selection && selection.id === snapshot?.id ? selection.roots : new Set<string>()
+  const chosen = choosing ? available.filter(project => selected.has(project.root)) : available
+  const updates = chosen.reduce((sum, project) => sum + project.updates, 0)
+  const canApply = updates > 0 && !stale && !running && !applying && !applied
   const title = applying ? t('正在应用更新', 'Applying updates') : summary?.title ?? (stale ? t('需要重新扫描', 'Scan again') : t('应用失败', 'Could not apply updates'))
   useToolBusy(applying)
   useToolActivity(applying ? 'running' : summary?.status ?? (applyError || stale ? 'failed' : null), title, folder)
@@ -245,7 +312,7 @@ export default function DepUpgrade() {
     setApplying(true)
     setApplyError(null)
     try {
-      const result = await api.depsApply(folder, commitAfter, commitMessage, snapshot.id)
+      const result = await api.depsApply(folder, commitAfter, commitMessage, snapshot.id, chosen.map(p => p.root))
       setAppliedScan({ scan, result })
       // Retire the consumed scan so reload cannot offer to apply it again.
       newTask()
@@ -273,7 +340,7 @@ export default function DepUpgrade() {
         {t('应用后自动提交 Git 变更', 'Commit changes to Git after applying updates')}
       </label>
       {commitAfter && (
-        <div className="field">
+        <div className={choosing ? 'field dep-commit-field' : 'field'}>
           <label htmlFor="dep-commit-message">{t('提交信息', 'Commit message')}</label>
           <input
             id="dep-commit-message"
@@ -283,7 +350,7 @@ export default function DepUpgrade() {
             placeholder={DEFAULT_COMMIT_MESSAGE}
             spellCheck={false}
           />
-          <p className="hint">{t('每个仓库各自提交。留空将采用默认提交信息。', 'Toolkit commits each repository separately. Leave blank to use the default message.')}</p>
+          {!choosing && <p className="hint">{t('每个仓库各自提交。留空将采用默认提交信息。', 'Toolkit commits each repository separately. Leave blank to use the default message.')}</p>}
         </div>
       )}
     </div>
@@ -300,7 +367,7 @@ export default function DepUpgrade() {
           <ProgressPanel
             status="running" title={title}
             detail={commitAfter ? t('写入变更并逐仓库提交，请保持窗口开启。', 'Writing changes and committing each repository. Keep this window open.')
-              : t('正在写入全部变更，不会自动提交。', 'Writing all changes without committing.')}
+              : t('正在写入变更，不会自动提交。', 'Writing changes without committing.')}
             steps={depSteps(t)} step={2}
           />
         ) : applied && scan && summary ? (
@@ -321,19 +388,35 @@ export default function DepUpgrade() {
             ) : scan && (
               <>
                 <p className="file-message">{t('项目目录', 'Project folder')} · {scan.root}</p>
-                <div>
-                  {groupProjects(scan.root, scan.targets).map(project => (
-                    <ProjectResult key={project.root} project={project} />
-                  ))}
-                </div>
+                {choosing ? (
+                  <ProjectChoices
+                    key={snapshot.id}
+                    projects={projects}
+                    available={available}
+                    selected={selected}
+                    updates={updates}
+                    onChange={roots => {
+                      setSelection({ id: snapshot.id, roots })
+                      setApplyError(null)
+                    }}
+                  />
+                ) : (
+                  <div>{projects.map(project => <ProjectResult key={project.root} project={project} />)}</div>
+                )}
                 {scan.total_bumps > 0 && <>
                   <p className="file-message">{t('请确认主版本更新的兼容性。更新 Python 版本后，需要用版本管理器安装对应版本。',
                     'Check major updates for compatibility. If the Python version changes, install that version with your version manager.')}</p>
                   {options}
                   <div className="row">
                     <Button variant="primary" onClick={runApply} disabled={!canApply}>
-                      {t(`应用 ${scan.total_bumps} 项更新`, `Apply ${counted(scan.total_bumps, 'update')}`)}{commitAfter && t('并提交', ' and commit')}
+                      {updates ? t(`应用 ${updates} 项更新`, `Apply ${counted(updates, 'update')}`) : t('应用更新', 'Apply updates')}
+                      {commitAfter && t('并提交', ' and commit')}
                     </Button>
+                    {choosing && <span className="file-message">
+                      {!updates ? t('请至少选择一个项目', 'Select at least one project')
+                        : commitAfter ? t('仅升级所选项目，按仓库分别提交。', 'Update selected projects and commit each repository separately.')
+                        : t('仅升级所选项目，不提交 Git 变更。', 'Update selected projects without committing.')}
+                    </span>}
                   </div>
                 </>}
               </>

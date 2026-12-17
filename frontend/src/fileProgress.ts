@@ -159,7 +159,7 @@ export function fileProgress(job: Job<unknown>, t: Translate): FileProgress {
           : errors ? t('部分清单未能扫描', 'Some manifests could not be scanned')
           : targets.length ? t('依赖已是最新版本', 'Dependencies are up to date') : t('没有找到项目清单', 'No project manifests found'),
         detail: errors ? t(`${errors} 份清单有错误，请先核对详情。`, `Review errors in ${counted(errors, 'manifest')} before continuing.`)
-          : count ? t('确认后将整批应用，请先检查版本变化和 Git 设置。', 'Check version changes and Git settings before applying the whole batch.') : undefined,
+          : count ? t('应用前请检查版本变化和 Git 设置。共享的锁文件可能随项目一起更新。', 'Review version changes and Git settings before applying. Shared lockfiles may also change.') : undefined,
         steps: count ? depSteps(t) : undefined, step: 1,
       }
     }

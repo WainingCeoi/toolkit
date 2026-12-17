@@ -18,6 +18,7 @@ const messages = new Map([
   ['A project is outside a Git repository. Uncheck “Commit after applying” or initialize a repository, commit the project files, and scan again.',
     '有项目位于 Git 仓库之外。请取消勾选「应用后自动提交 Git 变更」，或初始化仓库并提交项目文件后重新扫描。'],
   ['The preview is no longer available. Scan again.', '扫描结果已失效，请重新扫描。'],
+  ['Select one or more projects with updates from this scan.', '请从本次扫描结果中选择至少一个有更新的项目。'],
   ['The uv project changed since the preview. Scan again.', 'uv 项目已变更，请重新扫描。'],
   ['The target changed since the preview. Scan again.', '目标文件已变更，请重新扫描。'],
   ['The runtime pin changed during lookup. Scan again.', '查询期间指定的 Python 版本已变更，请重新扫描。'],

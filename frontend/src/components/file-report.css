@@ -40,6 +40,19 @@
 .file-workspace .file-rules td:first-child { color: var(--text); }
 .file-workspace .dep-project > summary { font-size: 14px; }
 .file-workspace .dep-project-counts { font-size: 12.5px; }
+.dep-choices { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.dep-select-all { padding: 0 14px 0 15px; font-size: 12.5px; color: var(--muted); }
+.dep-select-all .check { gap: 13px; font-weight: 500; }
+.dep-choice { position: relative; }
+.dep-choice > .check { position: absolute; width: 45px; height: 46px; justify-content: center; }
+.dep-choice > .dep-project > summary { padding-left: 45px; border-radius: 7px; }
+.dep-choice > .dep-project[open] > summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.dep-choice:has(:checked) .dep-project { border-color: color-mix(in srgb, var(--blue) 36%, var(--edge)); }
+.dep-choice:has(:checked) summary { background: color-mix(in srgb, var(--blue) 5%, transparent); }
+.dep-choice:has(:checked) .dep-project-updates, .dep-select-all strong { color: var(--blue); }
+.dep-commit-field { display: flex; align-items: center; gap: 10px; padding-top: 5px; }
+.dep-commit-field .control { flex: 1; min-width: 0; }
+.field.dep-commit-field label { margin: 0; }
 .file-workspace .dep-project-target .table td:first-child { color: var(--text); }
 .file-workspace .dep-project-target .table td:not(:first-child) { text-align: right; }
 .file-workspace .dep-project-target .table th:not(:first-child) { text-align: right; }

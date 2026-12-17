@@ -302,10 +302,10 @@ export const api = {
 
   depsScan: (folder: string) =>
     request<JobStarted>('/deps/scan', { method: 'POST', body: { folder } }),
-  depsApply: (folder: string, commit: boolean, message: string | null, scanJobId: string) =>
+  depsApply: (folder: string, commit: boolean, message: string | null, scanJobId: string, projectRoots: string[]) =>
     request<DepApplyResult>('/deps/apply', {
       method: 'POST',
-      body: { folder, commit, message, scan_job_id: scanJobId },
+      body: { folder, commit, message, scan_job_id: scanJobId, project_roots: projectRoots },
     }),
 
   subsGenerate: (payload: SubsGeneratePayload) =>

@@ -481,6 +481,46 @@ def _fake_syncs(monkeypatch):
     monkeypatch.setattr(depsync, "pnpm_latest", lambda _: (LATEST, None))
 
 
+@requires_git
+def test_apply_writes_and_commits_only_selected_projects(client, tmp_path, monkeypatch):
+    selected = _init_repo(tmp_path / "a/app")
+    other = _init_repo(tmp_path / "b/app")
+    outside_git = _uv_project(tmp_path / "local")
+    _fake_syncs(monkeypatch)
+    _fake_locks(monkeypatch)
+    folder = {"folder": str(tmp_path)}
+    scan = _completed_scan(client, folder)
+
+    response = client.post(
+        "/api/deps/apply",
+        json={**folder, "scan_job_id": scan, "project_roots": [str(selected)]},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [t["rel"] for t in body["results"]] == ["a/app/pyproject.toml"]
+    assert body["written_total"] == 3 and len(body["commits"]) == 1
+    assert "fastapi>=0.115.0" in _git(selected, "show", "HEAD:pyproject.toml").stdout
+    assert _git(other, "rev-list", "--count", "HEAD").stdout.strip() == "1"
+    assert _git(other, "status", "--porcelain").stdout == ""
+    assert (outside_git / "pyproject.toml").read_text() == SAMPLE_PYPROJECT
+    assert (outside_git / "uv.lock").read_text() == SAMPLE_LOCK
+
+
+def test_invalid_project_selection_never_applies_updates(client, tmp_path, monkeypatch):
+    app = _npm_project(tmp_path / "app")
+    current = _npm_project(tmp_path / "current", '{"dependencies":{"react":"^19.1.0"}}')
+    _fake_syncs(monkeypatch)
+    _fake_locks(monkeypatch)
+    folder = {"folder": str(tmp_path)}
+    body = {**folder, "scan_job_id": _completed_scan(client, folder), "commit": False}
+
+    for roots in ([], None, [str(app), str(tmp_path / "missing")], [str(current)]):
+        response = client.post("/api/deps/apply", json={**body, "project_roots": roots})
+        assert response.status_code in (400, 422), response.text
+    assert (app / "package.json").read_text() == PACKAGE_JSON
+
+
 def test_apply_uses_reviewed_versions_and_rejects_edited_targets(
     client, tmp_path, monkeypatch
 ):
