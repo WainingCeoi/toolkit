@@ -91,12 +91,17 @@ that file as stale and asks you to scan again.
 If the result belongs to another folder, the page prompts you to scan the
 selected folder before applying.
 
-When the selected folder contains multiple projects, scanning and applying
-process up to four independent projects at a time. A `backend/` and `frontend/`
-pair counts as one project, including inside a shared Git repository. Each
-project keeps its usual order, including updating dependencies before changing
-Python pins. Projects that share a workspace or lockfile run in sequence.
-Optional Git commits run in order after the updates finish.
+Each scan runs up to 12 independent checks at once. A project's frontend,
+backend and Python pin can be checked at the same time. Members of a uv
+workspace share one dependency resolution. Projects sharing a pnpm workspace
+or lockfile are checked in sequence. A pnpm lockfile refresh also waits its
+turn if it could change files while Toolkit copies a uv workspace.
+
+A `backend/` and `frontend/` pair still counts as one project for selection.
+**应用** updates up to four independent projects at a time and processes
+each project's dependencies before its Python pins. Projects that share
+a workspace or lockfile update in sequence. Optional Git commits run in
+order after the updates finish.
 
 After applying, the result shows actual version changes by project and file.
 Open the notices to see any updates that failed, and the

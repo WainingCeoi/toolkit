@@ -25,7 +25,8 @@ router = APIRouter(prefix="/deps", tags=["deps"])
 _busy_roots: set[str] = set()
 _busy_lock = threading.Lock()
 _BUSY = "⏳ An upgrade is already running for this folder."
-_MAX_PROJECT_WORKERS = 4
+_MAX_SCAN_WORKERS = 12
+_MAX_APPLY_WORKERS = 4
 _PROJECT_COMPONENTS = {"backend", "frontend"}
 
 
@@ -204,53 +205,86 @@ def _project_roots(root: Path, manifests: list[depsync.Manifest]) -> dict[Path, 
     return projects
 
 
-def _project_batches(
+def _scan_batches(
+    manifests: list[depsync.Manifest], locks: dict[depsync.Manifest, set[Path]]
+) -> list[list[depsync.Manifest]]:
+    """Only shared resolution work and live lockfile writes need a queue."""
+    uv_roots = {m.workspace or m.path.parent for m in manifests if m.kind == "uv"}
+    resources = {}
+    for manifest in manifests:
+        folder = manifest.path.parent
+        if manifest.kind == "uv":
+            # All members use the same staged resolution and fingerprint.
+            resources[manifest] = {manifest.workspace or folder}
+        elif manifest.kind == "pnpm":
+            paths = {folder, manifest.workspace or folder, *locks[manifest]}
+            # uv copies the whole tree. Don't change files under it mid-copy.
+            resources[manifest] = paths | {
+                root for root in uv_roots if any(p.is_relative_to(root) for p in paths)
+            }
+        else:
+            # Bun uses a private temporary directory. Python pins are read-only.
+            resources[manifest] = set()
+    batches = _resource_batches(resources)
+    # Start long registry lookups before local Python catalog queries.
+    return sorted(batches, key=lambda batch: batch[0].is_runtime)
+
+
+def _apply_batches(
     manifests: list[depsync.Manifest],
     projects: dict[Path, Path],
     locks: dict[depsync.Manifest, set[Path]],
-    *,
-    applying: bool = False,
 ) -> list[list[depsync.Manifest]]:
-    """Join projects that share locks or inherited uv configuration."""
-    parents = {project: project for project in projects.values()}
-
-    def leader(project: Path) -> Path:
-        while parents[project] != project:
-            project = parents[project]
-        return project
-
-    owners: dict[Path, Path] = {}
+    """Keep writes within each project and across shared resources in order."""
+    resources = {}
     uv_config_folders = {m.path.parent for m in manifests if m.kind in {"uv", "python"}}
     for manifest in manifests:
         folder = manifest.path.parent
-        project = projects[folder]
-        resources = {folder, manifest.path, *locks[manifest]}
+        paths = {projects[folder], folder, manifest.path, *locks[manifest]}
         if manifest.workspace is not None:
-            resources.add(manifest.workspace)
-        if applying and manifest.kind == "uv":
+            paths.add(manifest.workspace)
+        if manifest.kind == "uv":
             workspace = manifest.workspace or folder
             # uv staging reads ancestor manifests and interpreter pins too.
-            resources.update(
+            paths.update(
                 parent for parent in workspace.parents if parent in uv_config_folders
             )
-        for resource in resources:
-            owner = owners.setdefault(resource.resolve(), project)
-            parents[leader(project)] = leader(owner)
+        resources[manifest] = paths
+    return _resource_batches(resources)
 
-    batches: dict[Path, list[depsync.Manifest]] = {}
-    for manifest in manifests:
-        group = leader(projects[manifest.path.parent])
-        batches.setdefault(group, []).append(manifest)
+
+def _resource_batches(
+    resources: dict[depsync.Manifest, set[Path]],
+) -> list[list[depsync.Manifest]]:
+    """Join manifests that share a resource, preserving order within each batch."""
+    parents = {manifest: manifest for manifest in resources}
+
+    def leader(item: depsync.Manifest) -> depsync.Manifest:
+        while parents[item] != item:
+            item = parents[item]
+        return item
+
+    owners: dict[Path, depsync.Manifest] = {}
+    for manifest, paths in resources.items():
+        for path in paths:
+            owner = owners.setdefault(path.resolve(), manifest)
+            parents[leader(manifest)] = leader(owner)
+
+    batches: dict[depsync.Manifest, list[depsync.Manifest]] = {}
+    for manifest in resources:
+        batches.setdefault(leader(manifest), []).append(manifest)
     return list(batches.values())
 
 
-def _run_projects(
+def _run_batches(
     batches: list[list[depsync.Manifest]],
     process: Callable[[list[depsync.Manifest]], list[dict]],
+    *,
+    max_workers: int,
 ) -> list[dict]:
     if len(batches) == 1:
         return process(batches[0])
-    with ThreadPoolExecutor(max_workers=_MAX_PROJECT_WORKERS) as pool:
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
         return [result for batch in pool.map(process, batches) for result in batch]
 
 
@@ -288,7 +322,7 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
                         message, phase="scan", current=completed, total=len(manifests)
                     )
 
-            def scan_project(batch: list[depsync.Manifest]) -> list[dict]:
+            def scan_batch(batch: list[depsync.Manifest]) -> list[dict]:
                 targets = []
                 uv_scans: dict[Path, depsync.UvScan] = {}
                 for manifest in batch:
@@ -316,8 +350,8 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
                     report(manifest.rel, finished=True)
                 return targets
 
-            batches = _project_batches(manifests, projects, locks)
-            targets = _run_projects(batches, scan_project)
+            batches = _scan_batches(manifests, locks)
+            targets = _run_batches(batches, scan_batch, max_workers=_MAX_SCAN_WORKERS)
             if job.cancelled:
                 return None
             listed = {
@@ -477,8 +511,8 @@ def _apply_manifests(
         return results
 
     projects = _project_roots(Path(canonical_root), manifests)
-    batches = _project_batches(manifests, projects, locks, applying=True)
-    write_order = _run_projects(batches, apply_project)
+    batches = _apply_batches(manifests, projects, locks)
+    write_order = _run_batches(batches, apply_project, max_workers=_MAX_APPLY_WORKERS)
 
     # Keep commit order deterministic across batches.
     uv_order = {workspace: rank for rank, workspace in enumerate(reviewed_uv)}
