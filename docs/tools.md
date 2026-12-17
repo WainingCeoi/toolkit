@@ -91,11 +91,15 @@ that file as stale and asks you to scan again.
 If the result belongs to another folder, the page prompts you to scan the
 selected folder before applying.
 
-Each scan runs up to 12 independent checks at once. A project's frontend,
-backend and Python pin can be checked at the same time. Members of a uv
-workspace share one dependency resolution. Projects sharing a pnpm workspace
-or lockfile are checked in sequence. A pnpm lockfile refresh also waits its
-turn if it could change files while Toolkit copies a uv workspace.
+Toolkit first finds eligible manifests and Python pins, then groups checks
+that need to run together. Independent groups run in parallel. Python's
+default thread pool sizes the scan according to the CPUs available to the
+backend. As each worker finishes, it takes the next waiting group.
+
+A project's frontend, backend and Python pin can be checked at the same time.
+Members of a uv workspace share one dependency resolution. Projects sharing
+a pnpm workspace or lockfile are checked in sequence. A pnpm lockfile refresh
+also waits its turn if it could change files while Toolkit copies a uv workspace.
 
 A `backend/` and `frontend/` pair still counts as one project for selection.
 **应用** updates up to four independent projects at a time and processes

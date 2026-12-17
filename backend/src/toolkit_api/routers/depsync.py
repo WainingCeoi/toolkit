@@ -25,7 +25,6 @@ router = APIRouter(prefix="/deps", tags=["deps"])
 _busy_roots: set[str] = set()
 _busy_lock = threading.Lock()
 _BUSY = "⏳ An upgrade is already running for this folder."
-_MAX_SCAN_WORKERS = 12
 _MAX_APPLY_WORKERS = 4
 _PROJECT_COMPONENTS = {"backend", "frontend"}
 
@@ -280,7 +279,7 @@ def _run_batches(
     batches: list[list[depsync.Manifest]],
     process: Callable[[list[depsync.Manifest]], list[dict]],
     *,
-    max_workers: int,
+    max_workers: int | None = None,
 ) -> list[dict]:
     if len(batches) == 1:
         return process(batches[0])
@@ -313,7 +312,7 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
             progress_lock = threading.Lock()
 
             def report(message: str, *, finished: bool = False) -> None:
-                # Parallel projects must publish counts in completion order.
+                # Parallel checks must publish counts in completion order.
                 nonlocal completed
                 with progress_lock:
                     if finished:
@@ -351,7 +350,7 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
                 return targets
 
             batches = _scan_batches(manifests, locks)
-            targets = _run_batches(batches, scan_batch, max_workers=_MAX_SCAN_WORKERS)
+            targets = _run_batches(batches, scan_batch)
             if job.cancelled:
                 return None
             listed = {
