@@ -27,6 +27,10 @@ const badge: CSSProperties = {
   marginLeft: 8,
 }
 
+function versionLabel(version: string, sha?: string | null) {
+  return sha ? <span title={sha}>{version} <small>({sha.slice(0, 8)})</small></span> : version
+}
+
 function BumpTable({ bumps, compact = false }: { bumps: Bump[]; compact?: boolean }) {
   const { t } = useI18n()
   return (
@@ -34,9 +38,9 @@ function BumpTable({ bumps, compact = false }: { bumps: Bump[]; compact?: boolea
       <table className="table">
         <thead>
           <tr>
-            <th scope="col">{t('依赖或解释器', 'Dependency or runtime')}</th>
+            <th scope="col">{t('依赖或工具', 'Dependency or tool')}</th>
             <th scope="col">{t('版本变化', 'Version change')}</th>
-            {!compact && <th scope="col">{t('所在分组', 'Group')}</th>}
+            {!compact && <th scope="col">{t('位置', 'Location')}</th>}
           </tr>
         </thead>
         <tbody>
@@ -51,7 +55,7 @@ function BumpTable({ bumps, compact = false }: { bumps: Bump[]; compact?: boolea
                 )}
                 {compact && <small className="dep-apply-section">{b.table}</small>}
               </td>
-              <td style={change}>{b.old} → {b.new}</td>
+              <td style={change}>{versionLabel(b.old, b.old_sha)} → {versionLabel(b.new, b.new_sha)}</td>
               {!compact && <td style={mono}>{b.table}</td>}
             </tr>
           ))}
@@ -66,6 +70,7 @@ interface ProjectScan {
   name: string
   updates: number
   errors: number
+  skipped: number
   details: ScanTarget[]
   current: ScanTarget[]
 }
@@ -78,14 +83,15 @@ function groupProjects(root: string, targets: (ScanTarget & { written?: number }
     const { root, name } = target.project ?? fallback
     let project = projects.get(root)
     if (!project) {
-      project = { root, name, updates: 0, errors: 0, details: [], current: [] }
+      project = { root, name, updates: 0, errors: 0, skipped: 0, details: [], current: [] }
       projects.set(root, project)
       nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1)
     }
     const updates = target.written ?? target.bumps.length
     project.updates += updates
     if (target.error) project.errors++
-    const files = target.error || updates > 0 ? project.details : project.current
+    project.skipped += target.warnings?.length ?? 0
+    const files = target.error || target.warnings?.length || updates > 0 ? project.details : project.current
     files.push(target)
   }
   for (const project of projects.values()) {
@@ -132,7 +138,7 @@ function ProjectResult({ project, applied = false, choosing = false }: {
   const { t, errorText } = useI18n()
   const files = project.details.length + project.current.length
   return (
-    <details className="expander dep-project" open={project.errors > 0 || (!choosing && project.updates > 0)}>
+    <details className="expander dep-project" open={project.errors > 0 || (!choosing && project.details.length > 0)}>
       <summary>
         <strong className="dep-project-name" title={project.root}>{project.name}</strong>
         <span className="dep-project-counts">
@@ -141,6 +147,7 @@ function ProjectResult({ project, applied = false, choosing = false }: {
             ? t(`已应用 ${project.updates} 项`, `${project.updates} applied`)
             : t(`待更新 ${project.updates} 项`, counted(project.updates, 'update'))}</span>}
           {project.errors > 0 && <span className="dep-project-errors">{t(`${project.errors} 处异常`, counted(project.errors, 'error'))}</span>}
+          {project.skipped > 0 && <span className="status-partial">{t(`已跳过 ${project.skipped} 项`, `${project.skipped} skipped`)}</span>}
           {project.details.length === 0 && <span className="dep-project-current">{t('已是最新', 'Up to date')}</span>}
         </span>
       </summary>
@@ -150,6 +157,12 @@ function ProjectResult({ project, applied = false, choosing = false }: {
             <strong style={change}>{target.project_rel ?? target.rel}</strong>
             <span style={badge}>{target.kind}</span>
             {target.error && <div className="note error">{errorText(target.error)}</div>}
+            {!!target.warnings?.length && (
+              <div className="note warn">
+                <strong>{t('以下版本已跳过，请手动检查', 'Skipped versions to check manually')}</strong>
+                {target.warnings.map(warning => <div key={warning}>{errorText(warning)}</div>)}
+              </div>
+            )}
             {!target.error && target.bumps.length > 0 && <BumpTable bumps={target.bumps} compact={applied} />}
           </div>
         ))}
@@ -404,8 +417,8 @@ export default function DepUpgrade() {
                   <div>{projects.map(project => <ProjectResult key={project.root} project={project} />)}</div>
                 )}
                 {scan.total_bumps > 0 && <>
-                  <p className="file-message">{t('请确认主版本更新的兼容性。更新 Python 版本后，需要用版本管理器安装对应版本。',
-                    'Check major updates for compatibility. If the Python version changes, install that version with your version manager.')}</p>
+                  <p className="file-message">{t('请确认主版本更新的兼容性。更新 Python 或 Bun 版本文件后，请在本机安装对应版本。',
+                    'Check major updates for compatibility. If a Python or Bun version file changes, install the matching version locally.')}</p>
                   {options}
                   <div className="row">
                     <Button variant="primary" onClick={runApply} disabled={!canApply}>
@@ -426,8 +439,8 @@ export default function DepUpgrade() {
         ) : (
           <>
             <FolderField label={t('项目目录', 'Project folder')} value={folder} onChange={setTypedFolder} placeholder="~/Projects" startDir={folder} />
-            <p className="file-message">{t('检查 uv、Bun、pnpm 依赖和 .python-version 中的精确版本。扫描会刷新 pnpm 锁文件，只有应用更新时才写入 uv.lock 和 bun.lock。',
-              'Check uv, Bun and pnpm dependencies and exact .python-version pins. Scanning refreshes pnpm lockfiles. Toolkit writes uv.lock and bun.lock only when you apply updates.')}</p>
+            <p className="file-message">{t('检查 uv、Bun、pnpm 依赖和 .python-version、.bun-version 文件，同时检查 GitHub Actions 工作流中的 Action 和工具版本。扫描会刷新 pnpm 锁文件，其余变更在应用时写入。',
+              'Check uv, Bun and pnpm dependencies, .python-version and .bun-version files, and versions of actions and tools in GitHub Actions workflows. Scanning refreshes pnpm lockfiles. All other files change only when you apply updates.')}</p>
             {options}
             <div className="row">
               <Button variant="primary" onClick={runScan} loading={running} disabled={!folder.trim() || running}>{t('扫描依赖', 'Scan dependencies')}</Button>

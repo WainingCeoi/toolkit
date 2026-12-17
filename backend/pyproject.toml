@@ -5,7 +5,7 @@ description = "FastAPI backend for Toolkit — media & file utilities engine + w
 requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.168.1",
-    "uvicorn>=0.57.0",
+    "uvicorn>=0.58.0",
     "python-multipart>=0.0.34",
     "sse-starlette>=4.0.1",
     "python-dotenv>=1.2.4",

@@ -127,6 +127,8 @@ export interface Bump {
   table: string
   old: string
   new: string
+  old_sha?: string | null
+  new_sha?: string | null
   major: boolean
 }
 
@@ -135,6 +137,7 @@ export interface ScanTarget {
   kind: string
   bumps: Bump[]
   error: string | null
+  warnings?: string[]
   project?: { root: string; name: string }
   project_rel?: string
 }

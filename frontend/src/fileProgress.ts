@@ -152,13 +152,13 @@ export function fileProgress(job: Job<unknown>, t: Translate): FileProgress {
     case 'dep-upgrade': {
       if (cancelled) return { status: 'cancelled', title: t('已停止扫描', 'Scan stopped'), detail: t('已刷新的 pnpm 锁文件可能保留。', 'Changes to pnpm lockfiles may remain.') }
       const { targets, total_bumps: count } = job.result as DepScanResult
-      const errors = targets.filter(t => t.error).length
+      const incomplete = targets.filter(target => target.error || target.warnings?.length).length
       return {
-        status: count ? 'waiting' : errors ? 'partial' : 'done',
+        status: count ? 'waiting' : incomplete ? 'partial' : 'done',
         title: count ? t(`扫描了 ${targets.length} 份清单，待核对 ${count} 项更新`, `${counted(targets.length, 'manifest')} scanned · ${counted(count, 'update')} to review`)
-          : errors ? t('部分清单未能扫描', 'Some manifests could not be scanned')
+          : incomplete ? t('部分版本未能检查', 'Some versions could not be checked')
           : targets.length ? t('依赖已是最新版本', 'Dependencies are up to date') : t('没有找到项目清单', 'No project manifests found'),
-        detail: errors ? t(`${errors} 份清单有错误，请先核对详情。`, `Review errors in ${counted(errors, 'manifest')} before continuing.`)
+        detail: incomplete ? t(`有 ${incomplete} 份清单未能完整检查，请查看详情。`, `Review errors or skipped checks in ${counted(incomplete, 'manifest')}.`)
           : count ? t('应用前请检查版本变化和 Git 设置。共享的锁文件可能随项目一起更新。', 'Review version changes and Git settings before applying. Shared lockfiles may also change.') : undefined,
         steps: count ? depSteps(t) : undefined, step: 1,
       }

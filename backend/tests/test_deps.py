@@ -6,12 +6,14 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
+import requests
 from helpers import wait_for_job
 
-from toolkit_engine import depsync
+from toolkit_engine import depsync, runtime_releases
 
 requires_git = pytest.mark.skipif(
     shutil.which("git") is None, reason="git not installed"
@@ -341,7 +343,8 @@ esac
 """)
     bun.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
-    [manifest], _ = depsync.find_manifests(str(member))
+    manifests, _ = depsync.find_manifests(str(member))
+    [manifest] = [m for m in manifests if m.kind == "bun"]
     return manifest, lock
 
 
@@ -793,3 +796,199 @@ def test_apply_keeps_successful_repos_when_a_later_commit_fails(
         assert "rolled back" in results[f"{name}/pyproject.toml"]["error"]
         assert _git(repos[index], "rev-parse", "HEAD").stdout.strip() == heads[index]
     assert all(_git(repo, "status", "--porcelain").stdout == "" for repo in repos)
+
+
+# --- GitHub Actions and runtime files ---
+
+
+@pytest.fixture
+def release_requests(monkeypatch):
+    calls = []
+    tags = [
+        {"name": tag, "commit": {"sha": char * 40}}
+        for tag, char in [("v1.2.3", "a"), ("v2", "b"), ("v2.1.0", "b")]
+    ]
+
+    def get(_session, url, **kwargs):
+        calls.append(url)
+        if url.endswith("/tags?per_page=100"):
+            data = tags
+        elif url.endswith("/releases/latest"):
+            data = {"tag_name": "0.9.1" if "/astral-sh/uv/" in url else "v2.1.0"}
+        elif url == "https://nodejs.org/dist/index.json":
+            data = [{"version": "v25.0.0-rc.1"}, {"version": "v24.1.0"}]
+        else:
+            data = {
+                "https://registry.npmjs.org/bun/latest": {"version": "1.4.5"},
+                "https://registry.npmjs.org/pnpm/latest": {"version": "10.1.0"},
+            }[url]
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(data).encode()
+        return response
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    return calls
+
+
+def _workflow(root, steps, name="ci.yml"):
+    path = root / ".github" / "workflows" / name
+    path.parent.mkdir(parents=True)
+    lines = "jobs:\n  build:\n    steps:\n" + steps
+    path.write_bytes(lines.replace("\n", "\r\n").encode())
+    return path
+
+
+def test_workflow_updates_preserve_sha_pins_and_unrelated_yaml(
+    tmp_path, release_requests
+):
+    path = _workflow(
+        tmp_path,
+        f'      - uses: "astral-sh/setup-uv@{"a" * 40}" # v1.2.3 keep pinned\n'
+        '        with: {version: "0.8.0"}\n'
+        "      - uses: pnpm/action-setup@v1\n"
+        "        with: {version: '9'}\n"
+        "      - uses: actions/setup-node@v2\n"
+        "        with: {node-version: 22.1.0}\n"
+        "      - uses: actions/setup-node@v2\n"
+        "        with: {node-version: '${{ matrix.node }}'}\n"
+        "      - uses: oven-sh/setup-bun@v2\n"
+        "        with: {bun-version: '1.1.0'}\n"
+        f"      - uses: other/action@{'a' * 40} # 2026 audit\n"
+        "        with: {version: '9'}\n"
+        "      - run: |\n"
+        "          echo 'version: 0.8.0'\n",
+        "checks.yaml",
+    )
+    before = path.read_bytes()
+    [manifest], _ = depsync.find_manifests(str(tmp_path))
+    preview = depsync.scan_manifest(manifest)
+    assert path.read_bytes() == before
+    assert len(preview["warnings"]) == 1 and "node-version" in preview["warnings"][0]
+    assert preview["bumps"][0]["major"] and preview["bumps"][0]["new_sha"] == "b" * 40
+    result = depsync.write_manifest(manifest, preview=preview)
+    assert result["written"] == 7
+    assert path.read_bytes() == (
+        before.replace(b"a" * 40, b"b" * 40)
+        .replace(b"# v1.2.3", b"# v2.1.0")
+        .replace(b'"0.8.0"', b'"0.9.1"')
+        .replace(b"setup@v1", b"setup@v2")
+        .replace(b"'9'", b"'10'", 1)
+        .replace(b"22.1.0", b"24.1.0")
+        .replace(b"'1.1.0'", b"'1.4.5'")
+    )
+
+
+@requires_git
+def test_ci_reuses_lookups_and_commits_only_selected_pins(
+    client, tmp_path, release_requests
+):
+    selected, other = tmp_path / "a", tmp_path / "b"
+    for repo in (selected, other):
+        workflow = _workflow(
+            repo,
+            "      - uses: oven-sh/setup-bun@v1\n"
+            "        with: {bun-version-file: frontend/.bun-version}\n",
+            "ci[1].yml",
+        )
+        pin = repo / "frontend/.bun-version"
+        pin.parent.mkdir()
+        pin.write_bytes(b"1.2.0\r\n")
+        workflow.with_name("ci1.yml").write_text("jobs: {}\n")
+        _commit_initial_files(repo)
+    unrelated = selected / ".github/workflows/ci1.yml"
+    unrelated.write_text("jobs: {} # local edit\n")
+    folder = {"folder": str(tmp_path)}
+    scan = _completed_scan(client, folder)
+    targets = wait_for_job(client, scan)["result"]["targets"]
+    assert not any(t["error"] or t.get("warnings") for t in targets)
+    result = client.post(
+        "/api/deps/apply",
+        json={**folder, "scan_job_id": scan, "project_roots": [str(selected)]},
+    ).json()
+    assert len(release_requests) == len(set(release_requests))
+    assert result["written_total"] == 2 and len(result["commits"]) == 1
+    assert _git(selected, "show", "HEAD:frontend/.bun-version").stdout == "1.4.5\n"
+    committed = _git(selected, "show", "HEAD:.github/workflows/ci[1].yml").stdout
+    assert (
+        "setup-bun@v2" in committed
+        and "bun-version-file: frontend/.bun-version" in committed
+    )
+    assert (
+        _git(selected, "status", "--porcelain").stdout.strip()
+        == "M .github/workflows/ci1.yml"
+    )
+    assert _git(other, "rev-list", "--count", "HEAD").stdout.strip() == "1"
+    assert _git(other, "status", "--porcelain").stdout == ""
+
+
+def test_edited_workflow_rejects_the_reviewed_update(tmp_path, release_requests):
+    path = _workflow(tmp_path, "      - uses: actions/checkout@v1\n")
+    [manifest], _ = depsync.find_manifests(str(tmp_path))
+    preview = depsync.scan_manifest(manifest)
+    edited = b"# manual edit\n" + path.read_bytes()
+    path.write_bytes(edited)
+    result = depsync.write_manifest(manifest, preview=preview)
+    assert result["written"] == 0 and "Scan again" in result["error"]
+    assert path.read_bytes() == edited
+
+
+def test_github_rate_limit_still_checks_pinned_actions_and_tools(tmp_path, monkeypatch):
+    _workflow(
+        tmp_path,
+        f"      - uses: astral-sh/setup-uv@{'a' * 40} # v1.2.3\n"
+        "        with: {version: '0.8.0'}\n",
+    )
+    [manifest], _ = depsync.find_manifests(str(tmp_path))
+    attempts = []
+
+    def limited(_session, url, **kwargs):
+        attempts.append(url)
+        response = requests.Response()
+        response.status_code = 403
+        response.headers["X-RateLimit-Remaining"] = "0"
+        response.headers["X-RateLimit-Reset"] = str(int(time.time()) + 300)
+        return response
+
+    def gh(cmd, **kwargs):
+        assert cmd[:6] == ["gh", "api", "--hostname", "github.com", "--method", "GET"]
+        data = {
+            "/repos/astral-sh/setup-uv/releases/latest": {"tag_name": "v2.1.0"},
+            "/repos/astral-sh/setup-uv/tags?per_page=100": [
+                {"name": "v1.2.3", "commit": {"sha": "a" * 40}},
+                {"name": "v2.1.0", "commit": {"sha": "b" * 40}},
+            ],
+            "/repos/astral-sh/uv/releases/latest": {"tag_name": "0.9.1"},
+        }[cmd[-1]]
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(data))
+
+    monkeypatch.setattr(requests.Session, "get", limited)
+    monkeypatch.setattr(subprocess, "run", gh)
+    monkeypatch.setattr(runtime_releases, "_github_reset", 0)
+    preview = depsync.scan_manifest(manifest)
+    assert not preview["warnings"] and len(attempts) == 1
+    assert preview["bumps"][0]["new_sha"] == "b" * 40
+    assert [b["new"] for b in preview["bumps"]] == ["v2.1.0", "0.9.1"]
+
+
+def test_ci_recognizes_a_python_series_without_pinning_a_patch(
+    client, tmp_path, release_requests
+):
+    pin = tmp_path / "backend/.python-version"
+    pin.parent.mkdir()
+    pin.write_text("3.14\n")
+    _workflow(
+        tmp_path,
+        "      - uses: actions/setup-python@v1\n"
+        "        with: {python-version-file: backend/.python-version}\n"
+        "      - uses: actions/setup-python@v2\n"
+        "        with: {python-version-file: missing/.python-version}\n",
+    )
+    folder = {"folder": str(tmp_path)}
+    scan = _completed_scan(client, folder)
+    [workflow] = wait_for_job(client, scan)["result"]["targets"]
+    assert len(workflow["warnings"]) == 1 and "steps[1]" in workflow["warnings"][0]
+    result = client.post(
+        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
+    ).json()
+    assert result["written_total"] == 1 and pin.read_text() == "3.14\n"
