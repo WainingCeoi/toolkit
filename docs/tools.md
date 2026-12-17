@@ -178,7 +178,9 @@ comment such as `# v10.3.3`.
 
 Numeric tool versions retain their precision, such as `22` or `22.1.0`.
 References to a scanned `.bun-version` or `.python-version` stay intact.
-Only the source file is updated. Toolkit leaves shell commands, local actions
+Only the source file is updated. A Python series such as `3.14` in a referenced
+`.python-version` is valid and stays on that series without a patch pin.
+Toolkit leaves shell commands, local actions
 and Docker images alone. It flags dynamic expressions, matrix values,
 unsupported version files and workflows with YAML aliases for manual review.
 

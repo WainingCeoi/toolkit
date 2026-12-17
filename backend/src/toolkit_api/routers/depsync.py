@@ -305,7 +305,8 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
     lockfiles. Review the job result, then pass its job_id as scan_job_id
     to POST /deps/apply.
     """
-    manifests, err = depsync.find_manifests(req.folder)
+    pin_files: set[Path] = set()
+    manifests, err = depsync.find_manifests(req.folder, pin_files=pin_files)
     if err:
         raise HTTPException(status_code=400, detail=err)
     if not manifests:
@@ -316,7 +317,6 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
     def worker(job):
         with _exclusive_root(canonical_root, manifests) as locks:
             releases = RuntimeReleases()
-            pin_files = {m.path for m in manifests if m.is_runtime}
             projects = _project_roots(Path(canonical_root), manifests)
             completed = 0
             progress_lock = threading.Lock()

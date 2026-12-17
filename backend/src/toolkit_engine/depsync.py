@@ -48,6 +48,7 @@ _PINS = {".python-version": "python", ".bun-version": "bun-version"}
 _MANIFEST_NAMES = ("pyproject.toml", "package.json", *_PINS)
 _WORKFLOWS = Path(".github/workflows")
 _PATCH_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+_PYTHON_SERIES = re.compile(r"[0-9]+\.[0-9]+")
 
 
 @dataclass(frozen=True)
@@ -234,15 +235,17 @@ def _js_manifest(path: Path, base: Path, package: dict) -> Manifest:
     )
 
 
-def _pin_span(text: str) -> tuple[int, int] | None:
-    """Locate a single exact version while preserving comments and line endings."""
+def _pin_span(
+    text: str, pattern: re.Pattern[str] = _PATCH_VERSION
+) -> tuple[int, int] | None:
+    """Locate a single version while preserving comments and line endings."""
     span = None
     offset = 0
     for line in text.splitlines(keepends=True):
         code = line.partition("#")[0]
         pin = code.strip()
         if pin:
-            if span is not None or _PATCH_VERSION.fullmatch(pin) is None:
+            if span is not None or pattern.fullmatch(pin) is None:
                 return None
             start = offset + len(code) - len(code.lstrip())
             span = (start, start + len(pin))
@@ -320,8 +323,10 @@ def _manifest_paths(base: Path) -> Iterator[Path]:
                 yield here / name
 
 
-def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
-    """Find upgrade targets, limiting Git checkouts to tracked files."""
+def find_manifests(
+    folder: str, *, pin_files: set[Path] | None = None
+) -> tuple[list[Manifest], str | None]:
+    """Find eligible targets and optionally collect workflow version sources."""
     base, err = _validate_folder(folder)
     if err:
         return [], err
@@ -353,10 +358,21 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
                 continue
             with contextlib.suppress(OSError, UnicodeError):
                 text = path.read_text(encoding="utf-8")
-                if _pin_span(text) is not None:
+                exact = _pin_span(text) is not None
+                if exact:
                     found.append(
                         Manifest(path, _PINS[path.name], str(path.relative_to(base)))
                     )
+                # A series like 3.14 is valid for setup-python but deliberately
+                # follows patch releases. Never turn it into an exact pin.
+                if pin_files is not None and (
+                    exact
+                    or (
+                        path.name == ".python-version"
+                        and _pin_span(text, _PYTHON_SERIES)
+                    )
+                ):
+                    pin_files.add(path)
     return found, None
 
 

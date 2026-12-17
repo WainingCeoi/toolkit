@@ -969,3 +969,26 @@ def test_github_rate_limit_still_checks_pinned_actions_and_tools(tmp_path, monke
     assert not preview["warnings"] and len(attempts) == 1
     assert preview["bumps"][0]["new_sha"] == "b" * 40
     assert [b["new"] for b in preview["bumps"]] == ["v2.1.0", "0.9.1"]
+
+
+def test_ci_recognizes_a_python_series_without_pinning_a_patch(
+    client, tmp_path, release_requests
+):
+    pin = tmp_path / "backend/.python-version"
+    pin.parent.mkdir()
+    pin.write_text("3.14\n")
+    _workflow(
+        tmp_path,
+        "      - uses: actions/setup-python@v1\n"
+        "        with: {python-version-file: backend/.python-version}\n"
+        "      - uses: actions/setup-python@v2\n"
+        "        with: {python-version-file: missing/.python-version}\n",
+    )
+    folder = {"folder": str(tmp_path)}
+    scan = _completed_scan(client, folder)
+    [workflow] = wait_for_job(client, scan)["result"]["targets"]
+    assert len(workflow["warnings"]) == 1 and "steps[1]" in workflow["warnings"][0]
+    result = client.post(
+        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
+    ).json()
+    assert result["written_total"] == 1 and pin.read_text() == "3.14\n"
