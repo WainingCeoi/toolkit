@@ -56,6 +56,7 @@ const details: [RegExp, string][] = [
   [/: YAML aliases are not supported$/, ' · 不支持 YAML 别名'],
   [/release lookup timed out$/, '查询版本超时'],
   [/could not reach the release server$/, '无法连接版本发布服务器'],
+  [/GitHub anonymous rate limit reached\. Check gh auth status or retry after (.+)\.$/, 'GitHub 匿名查询额度已用完。请用 gh auth status 检查登录状态，或在 $1 后重试。'],
   [/release lookup returned HTTP (\d+)$/, '查询版本时收到 HTTP $1'],
   [/invalid release data$/, '版本数据无效'],
   [/no stable release tag found$/, '未找到稳定版标签'],

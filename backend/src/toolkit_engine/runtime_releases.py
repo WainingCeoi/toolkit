@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import threading
+import time
 from concurrent.futures import Future
 from pathlib import Path
 
@@ -14,6 +16,7 @@ import requests
 
 _LOOKUP_TIMEOUT = 15
 _GITHUB = "https://api.github.com/repos"
+_github_reset = 0
 _TOOLS = {
     "uv": f"{_GITHUB}/astral-sh/uv/releases/latest",
     "bun": "https://registry.npmjs.org/bun/latest",
@@ -24,9 +27,37 @@ _STABLE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 _TAG = re.compile(r"v?[0-9]+(?:\.[0-9]+){0,2}")
 
 
+def _github_cli(url: str) -> object:
+    """Use gh's existing login for read-only GitHub lookups, never export a token."""
+    endpoint = url.removeprefix("https://api.github.com")
+    try:
+        proc = subprocess.run(
+            ["gh", "api", "--hostname", "github.com", "--method", "GET", endpoint],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1"},
+            timeout=_LOOKUP_TIMEOUT,
+            check=True,
+        )
+    except OSError, subprocess.SubprocessError:
+        reset = time.strftime("%H:%M:%S %z", time.localtime(_github_reset))
+        raise ValueError(
+            "GitHub anonymous rate limit reached. "
+            f"Check gh auth status or retry after {reset}."
+        ) from None
+    try:
+        return json.loads(proc.stdout)
+    except ValueError, RecursionError:
+        raise ValueError("invalid release data") from None
+
+
 def _fetch(url: str) -> object:
-    # Only public release metadata. Don't forward local credentials or follow
-    # redirects supplied by a repository that has moved.
+    global _github_reset
+    github = url.startswith(f"{_GITHUB}/")
+    if github and time.time() < _github_reset:
+        return _github_cli(url)
+    # The anonymous request must not pick up local .netrc credentials.
     with requests.Session() as session:
         session.trust_env = False
         try:
@@ -35,6 +66,19 @@ def _fetch(url: str) -> object:
             raise ValueError("release lookup timed out") from None
         except requests.RequestException:
             raise ValueError("could not reach the release server") from None
+    # Only a depleted primary quota permits the fallback. A plain 403 can
+    # indicate an access restriction and must not trigger an authenticated retry.
+    if (
+        github
+        and response.status_code in (200, 403, 429)
+        and response.headers.get("X-RateLimit-Remaining") == "0"
+    ):
+        reset = response.headers.get("X-RateLimit-Reset", "")
+        _github_reset = (
+            int(reset) if re.fullmatch("[0-9]{1,10}", reset) else int(time.time()) + 60
+        )
+        if response.status_code in (403, 429):
+            return _github_cli(url)
     if response.status_code != 200:
         raise ValueError(f"release lookup returned HTTP {response.status_code}")
     try:

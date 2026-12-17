@@ -6,13 +6,14 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
 import requests
 from helpers import wait_for_job
 
-from toolkit_engine import depsync
+from toolkit_engine import depsync, runtime_releases
 
 requires_git = pytest.mark.skipif(
     shutil.which("git") is None, reason="git not installed"
@@ -930,3 +931,41 @@ def test_edited_workflow_rejects_the_reviewed_update(tmp_path, release_requests)
     result = depsync.write_manifest(manifest, preview=preview)
     assert result["written"] == 0 and "Scan again" in result["error"]
     assert path.read_bytes() == edited
+
+
+def test_github_rate_limit_still_checks_pinned_actions_and_tools(tmp_path, monkeypatch):
+    _workflow(
+        tmp_path,
+        f"      - uses: astral-sh/setup-uv@{'a' * 40} # v1.2.3\n"
+        "        with: {version: '0.8.0'}\n",
+    )
+    [manifest], _ = depsync.find_manifests(str(tmp_path))
+    attempts = []
+
+    def limited(_session, url, **kwargs):
+        attempts.append(url)
+        response = requests.Response()
+        response.status_code = 403
+        response.headers["X-RateLimit-Remaining"] = "0"
+        response.headers["X-RateLimit-Reset"] = str(int(time.time()) + 300)
+        return response
+
+    def gh(cmd, **kwargs):
+        assert cmd[:6] == ["gh", "api", "--hostname", "github.com", "--method", "GET"]
+        data = {
+            "/repos/astral-sh/setup-uv/releases/latest": {"tag_name": "v2.1.0"},
+            "/repos/astral-sh/setup-uv/tags?per_page=100": [
+                {"name": "v1.2.3", "commit": {"sha": "a" * 40}},
+                {"name": "v2.1.0", "commit": {"sha": "b" * 40}},
+            ],
+            "/repos/astral-sh/uv/releases/latest": {"tag_name": "0.9.1"},
+        }[cmd[-1]]
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(data))
+
+    monkeypatch.setattr(requests.Session, "get", limited)
+    monkeypatch.setattr(subprocess, "run", gh)
+    monkeypatch.setattr(runtime_releases, "_github_reset", 0)
+    preview = depsync.scan_manifest(manifest)
+    assert not preview["warnings"] and len(attempts) == 1
+    assert preview["bumps"][0]["new_sha"] == "b" * 40
+    assert [b["new"] for b in preview["bumps"]] == ["v2.1.0", "0.9.1"]

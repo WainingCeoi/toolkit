@@ -183,8 +183,13 @@ and Docker images alone. It flags dynamic expressions, matrix values,
 unsupported version files and workflows with YAML aliases for manual review.
 
 Concurrent checks share public release lookups for one scan. GitHub checks
-use the latest published release and up to 100 tags per repository without
-credentials. An unavailable release, an unverified SHA or a rate limit
+use the latest published release and up to 100 tags per repository. They
+start anonymously. If GitHub reports that the anonymous quota is exhausted,
+Toolkit uses the backend's existing GitHub CLI login for read-only release
+and tag lookups on `github.com` until the quota resets. This includes uv.
+Toolkit never prompts for credentials. If the fallback fails, check
+`gh auth status` on the backend or retry after the displayed reset time.
+An unavailable release, an unverified SHA or an unresolved rate limit
 appears as a skipped check. Other updates remain available. Applying uses
 the reviewed versions without contacting release servers again. If the
 workflow has changed since the preview, rescan before updating it.
