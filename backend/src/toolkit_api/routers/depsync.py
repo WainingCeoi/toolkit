@@ -1,4 +1,4 @@
-"""Dependency Upgrader: scan and update dependencies and Python pins."""
+"""Dependency Upgrader: scan and update packages, runtime pins and CI."""
 
 from __future__ import annotations
 
@@ -72,8 +72,8 @@ def _exclusive_root(
 
 
 _NO_MANIFESTS = (
-    "❌ No uv, Bun or pnpm projects or exact .python-version pins found. "
-    "In Git repositories, only tracked manifests and pins are scanned."
+    "❌ No supported dependency manifests, runtime pins or GitHub Actions "
+    "workflows found. In Git repositories, only tracked files are scanned."
 )
 _NOT_A_REPO = (
     "❌ A project is outside a Git repository. Uncheck “Commit after applying” "
@@ -99,6 +99,8 @@ class BumpOut(BaseModel):
     old: str
     new: str
     major: bool
+    old_sha: str | None = None
+    new_sha: str | None = None
 
 
 class TargetResultOut(BaseModel):
@@ -139,7 +141,14 @@ def _project_git_root(folder: Path) -> Path | None:
 
 def _project_roots(root: Path, manifests: list[depsync.Manifest]) -> dict[Path, Path]:
     """Identify projects for scheduling and display."""
-    folders = {manifest.path.parent for manifest in manifests}
+    # A workflow belongs to the project containing .github/, including outside Git.
+    locations = {
+        m.path.parent: m.path.parents[2]
+        if m.kind == "github-actions" and m.path.parents[2].is_relative_to(root)
+        else m.path.parent
+        for m in manifests
+    }
+    folders = set(locations.values())
     components = {folder.relative_to(root).parts[0] for folder in folders - {root}}
     single_project = (
         root in folders
@@ -201,7 +210,7 @@ def _project_roots(root: Path, manifests: list[depsync.Manifest]) -> dict[Path, 
         if workspace in (fallback / "backend", fallback / "frontend"):
             workspace = None
         projects[folder] = _project_git_root(folder) or workspace or fallback
-    return projects
+    return {folder: projects[location] for folder, location in locations.items()}
 
 
 def _scan_batches(
@@ -222,11 +231,11 @@ def _scan_batches(
                 root for root in uv_roots if any(p.is_relative_to(root) for p in paths)
             }
         else:
-            # Bun uses a private temporary directory. Python pins are read-only.
+            # Bun uses a private copy. Runtime pins and workflows are read-only.
             resources[manifest] = set()
     batches = _resource_batches(resources)
     # Start long registry lookups before local Python catalog queries.
-    return sorted(batches, key=lambda batch: batch[0].is_runtime)
+    return sorted(batches, key=lambda batch: batch[0].kind == "python")
 
 
 def _apply_batches(
@@ -289,10 +298,10 @@ def _run_batches(
 
 @router.post("/scan", response_model=JobStartedOut)
 def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
-    """Scan for uv, Bun and pnpm updates and exact Python pin patches.
+    """Scan for package, Python, Bun and GitHub Actions workflow updates.
 
     Supply an absolute folder. In Git repositories, the scan only targets
-    tracked manifests and pins. It previews uv and Bun updates and refreshes pnpm
+    tracked files. It previews uv, Bun and CI updates and refreshes pnpm
     lockfiles. Review the job result, then pass its job_id as scan_job_id
     to POST /deps/apply.
     """
@@ -307,6 +316,7 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
     def worker(job):
         with _exclusive_root(canonical_root, manifests) as locks:
             releases = RuntimeReleases()
+            pin_files = {m.path for m in manifests if m.is_runtime}
             projects = _project_roots(Path(canonical_root), manifests)
             completed = 0
             progress_lock = threading.Lock()
@@ -336,6 +346,8 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
                         is_cancelled=lambda: job.cancelled,
                         releases=releases,
                         uv_scans=uv_scans,
+                        pin_files=pin_files,
+                        lookups=lookups,
                     )
                     project = projects[manifest.path.parent]
                     target["project"] = {
@@ -350,7 +362,9 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
                 return targets
 
             batches = _scan_batches(manifests, locks)
-            targets = _run_batches(batches, scan_batch)
+            # Share one pool across all workflows, even for a single CI file.
+            with ThreadPoolExecutor() as lookups:
+                targets = _run_batches(batches, scan_batch)
             if job.cancelled:
                 return None
             listed = {
@@ -372,12 +386,12 @@ def scan(req: ScanIn, jobs: JobsDep) -> JobStartedOut:
     response_model=ApplyOut,
     openapi_extra={
         "x-toolkit-confirm": (
-            "Write manifests, lockfiles, and Python pins, with optional Git commits."
+            "Write manifests, locks, runtime pins and CI, with optional Git commits."
         )
     },
 )
 def apply(req: ApplyIn, jobs: JobsDep) -> ApplyOut:
-    """Apply reviewed uv, Bun, pnpm and Python pin updates in a project tree.
+    """Apply reviewed package, runtime and GitHub Actions workflow updates.
 
     Applies the completed scan named by scan_job_id for the same absolute
     folder. To limit the updates, pass project_roots with the exact project.root

@@ -66,7 +66,7 @@ export const TOOL_DETAILS: Record<ToolSlug, ToolDetail> = {
   'dep-upgrade': {
     shortTitle: ['依赖升级', 'Dependencies'],
     title: ['依赖升级', 'Dependency Upgrader'], group: 'files', icon: 'package', color: '#4571ac',
-    description: ['检查项目依赖并应用更新', 'Check and update project dependencies'],
+    description: ['升级项目依赖和 GitHub Actions', 'Update dependencies and GitHub Actions'],
   },
   subscription: {
     shortTitle: ['优选 IP 订阅', 'IP Subscriptions'],

@@ -97,7 +97,7 @@ CATEGORIES = [
                 slug="dep-upgrade",
                 title="📦 Dependency Upgrader",
                 description=(
-                    "Review uv, Bun and pnpm package updates and Python patches. "
+                    "Review package, Python, Bun and GitHub Actions updates. "
                     "Apply them with an optional commit."
                 ),
             ),

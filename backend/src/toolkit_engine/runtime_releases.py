@@ -1,17 +1,127 @@
-"""Release lookups for project Python pins."""
+"""Release lookups shared by runtime pins and GitHub Actions workflows."""
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
+import threading
+from concurrent.futures import Future
 from pathlib import Path
 
+import requests
+
 _LOOKUP_TIMEOUT = 15
+_GITHUB = "https://api.github.com/repos"
+_TOOLS = {
+    "uv": f"{_GITHUB}/astral-sh/uv/releases/latest",
+    "bun": "https://registry.npmjs.org/bun/latest",
+    "pnpm": "https://registry.npmjs.org/pnpm/latest",
+    "node": "https://nodejs.org/dist/index.json",
+}
+_STABLE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+_TAG = re.compile(r"v?[0-9]+(?:\.[0-9]+){0,2}")
+
+
+def _fetch(url: str) -> object:
+    # Only public release metadata. Don't forward local credentials or follow
+    # redirects supplied by a repository that has moved.
+    with requests.Session() as session:
+        session.trust_env = False
+        try:
+            response = session.get(url, timeout=_LOOKUP_TIMEOUT, allow_redirects=False)
+        except requests.Timeout:
+            raise ValueError("release lookup timed out") from None
+        except requests.RequestException:
+            raise ValueError("could not reach the release server") from None
+    if response.status_code != 200:
+        raise ValueError(f"release lookup returned HTTP {response.status_code}")
+    try:
+        return response.json()
+    except ValueError, RecursionError:
+        raise ValueError("invalid release data") from None
+
+
+def _latest_tag(data: object) -> str:
+    if isinstance(data, dict) and not data.get("draft") and not data.get("prerelease"):
+        tag = data.get("tag_name")
+        if isinstance(tag, str) and _TAG.fullmatch(tag):
+            return tag
+    raise ValueError("no stable release tag found")
+
+
+def _repository(repo: str) -> str:
+    if not re.fullmatch(r"[\w-]+/[\w.-]+", repo, re.ASCII) or repo.endswith(
+        ("/.", "/..")
+    ):
+        raise ValueError("invalid GitHub repository")
+    return f"{_GITHUB}/{repo.lower()}"
 
 
 class RuntimeReleases:
-    """The uv releases available to a project."""
+    """Share each public lookup, including failures, for the lifetime of a scan."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._requests: dict[str, Future[object]] = {}
+
+    def _lookup(self, url: str) -> object:
+        pending = Future()
+        with self._lock:
+            request = self._requests.setdefault(url, pending)
+        if request is pending:
+            try:
+                request.set_result(_fetch(url))
+            except Exception as exc:
+                request.set_exception(exc)
+        return request.result()
+
+    def tool(self, name: str) -> str:
+        """Return a stable x.y.z version for a supported setup action."""
+        if name not in _TOOLS:
+            raise ValueError("no stable tool version found")
+        data = self._lookup(_TOOLS[name])
+        version = None
+        if name == "uv":
+            version = _latest_tag(data).removeprefix("v")
+        elif name == "node" and isinstance(data, list):
+            # The Node distribution index also includes alpha releases.
+            versions = (
+                row["version"].removeprefix("v")
+                for row in data
+                if isinstance(row, dict) and isinstance(row.get("version"), str)
+            )
+            version = max(
+                filter(_STABLE.fullmatch, versions),
+                key=lambda v: tuple(map(int, v.split("."))),
+                default=None,
+            )
+        elif name in {"pnpm", "bun"} and isinstance(data, dict):
+            version = data.get("version")
+        if isinstance(version, str) and _STABLE.fullmatch(version):
+            return version
+        raise ValueError("no stable tool version found")
+
+    def action(self, repo: str) -> str:
+        """A numeric tag already up to date needs only the release request."""
+        return _latest_tag(self._lookup(f"{_repository(repo)}/releases/latest"))
+
+    def action_tags(self, repo: str, latest: str) -> dict[str, str]:
+        """Resolve SHA pins and floating aliases against published tags."""
+        # GitHub returns the commit for both lightweight and annotated tags.
+        # The release's target_commitish may instead be a moving branch.
+        rows = self._lookup(f"{_repository(repo)}/tags?per_page=100")
+        tags = {}
+        if isinstance(rows, list):
+            for row in rows:
+                match row:
+                    case {"name": str(name), "commit": {"sha": str(sha)}}:
+                        if _TAG.fullmatch(name) and re.fullmatch(r"[0-9a-f]{40}", sha):
+                            tags[name] = sha
+        if latest not in tags:
+            raise ValueError("could not verify the release commit")
+        return tags
 
     def python(self, folder: Path, series: str) -> tuple[list[str], str | None]:
         """Read the locally available uv downloads catalog for this CPython series."""

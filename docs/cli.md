@@ -58,6 +58,6 @@ reads `--file` and `--json @file` and writes `-o` on the machine running the CLI
 | `POST /purge/delete` | Permanently deletes files from the reviewed scan. |
 | `POST /photofilter/run` | Writes the destination Photos library and deletes entries outside the plan. |
 | `POST /remux/start` | Writes remuxed videos and can overwrite existing output files. |
-| `POST /deps/apply` | Applies the scan named by `scan_job_id` and can create Git commits. Pass [`project_roots`](tools.md#dependency-upgrader) to limit the updates to specific projects. |
+| `POST /deps/apply` | Applies the scan named by `scan_job_id`, including runtime files and [GitHub Actions workflows](tools.md#github-actions-workflows), and can create Git commits. Pass [`project_roots`](tools.md#dependency-upgrader) to limit the updates to specific projects. |
 
 If a job fails or is cancelled, completed writes remain on disk.

@@ -1,4 +1,4 @@
-"""Upgrade dependencies and runtime pins in uv, Bun and pnpm projects."""
+"""Upgrade project dependencies, runtime pins and GitHub Actions workflows."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import tempfile
 import threading
 import tomllib
 from collections.abc import Iterator
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from glob import escape
 from pathlib import Path
@@ -23,6 +24,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from . import workflow_updates
 from .runtime_releases import RuntimeReleases
 from .uv_workspace import (
     find_uv_workspace,
@@ -42,8 +44,9 @@ _SKIP_DIRS = {
     "coverage",
     "htmlcov",
 }
-_MANIFEST_NAMES = ("pyproject.toml", "package.json", ".python-version")
-_MAX_MANIFESTS = 40
+_PINS = {".python-version": "python", ".bun-version": "bun-version"}
+_MANIFEST_NAMES = ("pyproject.toml", "package.json", *_PINS)
+_WORKFLOWS = Path(".github/workflows")
 _PATCH_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 
 
@@ -76,14 +79,14 @@ class Manifest:
     """A dependency manifest or runtime pin found under the scanned root."""
 
     path: Path
-    kind: str  # "uv" | "bun" | "pnpm" | "python"
+    kind: str  # "uv" | "bun" | "pnpm" | "python" | "bun-version" | "github-actions"
     rel: str  # display path relative to the root, e.g. "backend/pyproject.toml"
     workspace: Path | None = None
     pnpm_lock: Path | None = None
 
     @property
     def is_runtime(self) -> bool:
-        return self.kind == "python"
+        return self.kind in _PINS.values()
 
 
 # --- Discovery ---
@@ -253,6 +256,11 @@ def _skip_dir(name: str) -> bool:
 
 def _tracked_manifests(folder: Path) -> Iterator[Path]:
     """Read the index once, scoped to the selected part of the worktree."""
+    workflows = _WORKFLOWS
+    if folder.name == ".github":
+        workflows = Path("workflows")
+    elif folder.parts[-2:] == _WORKFLOWS.parts:
+        workflows = Path()
     output = subprocess.check_output(
         [
             "git",
@@ -262,6 +270,7 @@ def _tracked_manifests(folder: Path) -> Iterator[Path]:
             "--recurse-submodules",
             "--",
             *(f":(glob)**/{name}" for name in _MANIFEST_NAMES),
+            *(f":(glob)**/{workflows / ext}" for ext in ("*.yml", "*.yaml")),
         ],
         cwd=folder,
         stderr=subprocess.PIPE,
@@ -270,9 +279,14 @@ def _tracked_manifests(folder: Path) -> Iterator[Path]:
         if not entry:
             continue
         relative = Path(os.fsdecode(entry))
-        if any(_skip_dir(part) for part in relative.parts[:-1]):
-            continue
         path = folder / relative
+        parents = relative.parts[:-1]
+        if path.suffix in (".yml", ".yaml"):
+            if path.parent.parts[-2:] != _WORKFLOWS.parts:
+                continue
+            parents = parents[:-2]
+        if any(_skip_dir(part) for part in parents):
+            continue
         # An indexed path may be missing or lead through a local symlink.
         if path.is_file() and path.resolve() == path:
             yield path
@@ -286,7 +300,21 @@ def _manifest_paths(base: Path) -> Iterator[Path]:
             dirs.clear()
             yield from _tracked_manifests(here)
             continue
-        dirs[:] = [name for name in dirs if not _skip_dir(name)]
+        if here.name == ".github":
+            dirs[:] = [name for name in dirs if name == "workflows"]
+            continue
+        if here.parts[-2:] == _WORKFLOWS.parts:
+            dirs.clear()
+            for name in files:
+                path = here / name
+                if (
+                    path.suffix in (".yml", ".yaml")
+                    and path.is_file()
+                    and not path.is_symlink()
+                ):
+                    yield path
+            continue
+        dirs[:] = [name for name in dirs if name == ".github" or not _skip_dir(name)]
         for name in _MANIFEST_NAMES:
             if name in files:
                 yield here / name
@@ -318,15 +346,17 @@ def find_manifests(folder: str) -> tuple[list[Manifest], str | None]:
                 for table in _NPM_TABLES
             ):
                 found.append(_js_manifest(path, base, data))
-        elif path.name == ".python-version":
+        elif path.suffix in (".yml", ".yaml"):
+            found.append(Manifest(path, "github-actions", str(path.relative_to(base))))
+        elif path.name in _PINS:
             if path.is_symlink() or not path.is_file():
                 continue
             with contextlib.suppress(OSError, UnicodeError):
                 text = path.read_text(encoding="utf-8")
                 if _pin_span(text) is not None:
-                    found.append(Manifest(path, "python", str(path.relative_to(base))))
-        if len(found) == _MAX_MANIFESTS:
-            break
+                    found.append(
+                        Manifest(path, _PINS[path.name], str(path.relative_to(base)))
+                    )
     return found, None
 
 
@@ -948,9 +978,11 @@ def commit_paths(
     nothing = "❌ Nothing to commit — the manifests and lockfiles are unchanged."
     if not candidates:
         return None, [], nothing
+    # Workflow filenames may contain Git pathspec metacharacters such as [ ].
+    git = ["git", "--literal-pathspecs", "-C", repo_root]
     # Check every target before staging any: a failed commit resets these paths.
     staged = subprocess.run(
-        ["git", "-C", repo_root, "diff", "--cached", "--quiet", "--", *candidates],
+        [*git, "diff", "--cached", "--quiet", "--", *candidates],
         capture_output=True,
         text=True,
     )
@@ -969,7 +1001,7 @@ def commit_paths(
     rels: list[str] = []
     for rel in candidates:
         added = subprocess.run(
-            ["git", "-C", repo_root, "add", "--", rel],
+            [*git, "add", "--", rel],
             capture_output=True,
             text=True,
         )
@@ -978,22 +1010,18 @@ def commit_paths(
 
     if not rels:
         return None, [], nothing
-    diff = subprocess.run(
-        ["git", "-C", repo_root, "diff", "--cached", "--quiet", "--", *rels]
-    )
+    diff = subprocess.run([*git, "diff", "--cached", "--quiet", "--", *rels])
     if diff.returncode == 0:  # 0 == no staged changes for these paths
         return None, [], nothing
 
     commit = subprocess.run(
-        ["git", "-C", repo_root, "commit", "-m", message, "--", *rels],
+        [*git, "commit", "-m", message, "--", *rels],
         capture_output=True,
         text=True,
     )
     if commit.returncode != 0:
         # git add staged them; a rejected commit must not leave them in the index.
-        subprocess.run(
-            ["git", "-C", repo_root, "reset", "-q", "--", *rels], capture_output=True
-        )
+        subprocess.run([*git, "reset", "-q", "--", *rels], capture_output=True)
         detail = (
             commit.stderr.strip()
             or commit.stdout.strip()
@@ -1001,7 +1029,7 @@ def commit_paths(
         )
         return None, [], f"❌ git commit failed: {detail}"
     sha = subprocess.run(
-        ["git", "-C", repo_root, "rev-parse", "--short", "HEAD"],
+        [*git, "rev-parse", "--short", "HEAD"],
         capture_output=True,
         text=True,
     )
@@ -1070,7 +1098,8 @@ def _runtime_bump(
         return None, "The runtime pin is a symbolic link."
     try:
         original = path.read_text(encoding="utf-8", newline="")
-        requirement = _python_requirement(path.parent)
+        if manifest.kind == "python":
+            requirement = _python_requirement(path.parent)
     except (OSError, TypeError, ValueError, subprocess.TimeoutExpired) as exc:
         return None, f"❌ Could not read runtime settings: {exc}"
     span = _pin_span(original)
@@ -1079,30 +1108,35 @@ def _runtime_bump(
     start, end = span
     old = original[start:end]
     current = Version(old)
-    series = f"{current.major}.{current.minor}"
-    versions, error = releases.python(path.parent, series)
-    if error:
-        return None, error
-
-    stable = (Version(item) for item in versions if _PATCH_VERSION.fullmatch(item))
-    latest = max(
-        (
-            v
-            for v in stable
-            if v.release[:2] == current.release[:2] and v in requirement
-        ),
-        default=current,
-    )
+    if manifest.kind == "python":
+        series = f"{current.major}.{current.minor}"
+        versions, error = releases.python(path.parent, series)
+        if error:
+            return None, error
+        stable = (Version(item) for item in versions if _PATCH_VERSION.fullmatch(item))
+        latest = max(
+            (
+                v
+                for v in stable
+                if v.release[:2] == current.release[:2] and v in requirement
+            ),
+            default=current,
+        )
+    else:
+        try:
+            latest = Version(releases.tool("bun"))
+        except ValueError as exc:
+            return None, str(exc)
     if latest <= current:
         return None, None
     new = str(latest)
     return (
         Bump(
-            "Python",
+            "Python" if manifest.kind == "python" else "Bun",
             path.name,
             old,
             new,
-            False,
+            current.major != latest.major,
             original,
             original[:start] + new + original[end:],
         ),
@@ -1147,9 +1181,22 @@ def scan_manifest(
     *,
     releases: RuntimeReleases | None = None,
     uv_scans: dict[Path, UvScan] | None = None,
+    pin_files: set[Path] | None = None,
+    lookups: Executor | None = None,
 ) -> dict:
     """Preview version updates, refreshing the live pnpm lockfile."""
     out = {"rel": manifest.rel, "kind": manifest.kind, "bumps": [], "error": None}
+    if manifest.kind == "github-actions":
+        out.update(
+            workflow_updates.scan(
+                manifest.path,
+                releases or RuntimeReleases(),
+                pin_files or set(),
+                lookups,
+                is_cancelled,
+            )
+        )
+        return out
     if manifest.is_runtime:
         bump, out["error"] = _runtime_bump(manifest, releases or RuntimeReleases())
         bumps = [bump] if bump else []
@@ -1278,37 +1325,41 @@ def write_reviewed_uv_workspace(
 
 
 def write_manifest(manifest: Manifest, *, preview: dict) -> dict:
-    """Apply a reviewed Python pin or JavaScript update without committing."""
+    """Apply a reviewed pin, workflow or JavaScript update without committing."""
     result = _write_result(manifest)
     if preview["error"] or not preview["bumps"]:
         result["error"] = preview["error"]
         return result
     originals: dict[str, str | None] = {}
     try:
-        if manifest.is_runtime:
-            change = preview["bumps"][0]
+        if manifest.is_runtime or manifest.kind == "github-actions":
             path = manifest.path
-            if path.is_symlink() or not path.is_file():
+            if path.resolve() != path or not path.is_file():
                 raise ValueError(PREVIEW_STALE)
             original = path.read_text(encoding="utf-8", newline="")
-            span = _pin_span(original)
-            if span is None or original[slice(*span)] != change["old"]:
-                raise ValueError(PREVIEW_STALE)
-            start, end = span
+            if manifest.is_runtime:
+                change = preview["bumps"][0]
+                span = _pin_span(original)
+                if span is None or original[slice(*span)] != change["old"]:
+                    raise ValueError(PREVIEW_STALE)
+                start, end = span
+                updated = original[:start] + change["new"] + original[end:]
+            else:
+                updated = workflow_updates.apply(original, preview)
+                if updated is None:
+                    raise ValueError(PREVIEW_STALE)
             if (
-                path.is_symlink()
+                path.resolve() != path
                 or path.read_text(encoding="utf-8", newline="") != original
             ):
-                result["error"] = "The runtime pin changed during lookup. Scan again."
-                return result
+                raise ValueError(PREVIEW_STALE)
             originals[str(path)] = original
-            path.write_text(
-                original[:start] + change["new"] + original[end:],
-                encoding="utf-8",
-                newline="",
-            )
+            path.write_text(updated, encoding="utf-8", newline="")
             result.update(
-                written=1, bumps=[change], changed=[path], originals=originals
+                written=len(preview["bumps"]),
+                bumps=preview["bumps"],
+                changed=[path],
+                originals=originals,
             )
             return result
         return _write_js_manifest(manifest, result, originals, preview)
