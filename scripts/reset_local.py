@@ -216,7 +216,7 @@ def _verify_rebuild_paths(root: Path, plan: dict[str, Deletion]) -> None:
         "backend/src",
         "backend/uv.lock",
         "frontend/package.json",
-        "frontend/.bun-version",
+        "frontend/scripts/check-bun.ts",
         "frontend/bun.lock",
         "frontend/bunfig.toml",
         "scripts",

@@ -85,16 +85,13 @@ def preparation_options():
         BACKEND / "pyproject.toml",
         BACKEND / "uv.lock",
         FRONTEND / "package.json",
-        FRONTEND / ".bun-version",
         FRONTEND / "bun.lock",
         FRONTEND / "bunfig.toml",
     ):
         if not path.is_file():
             raise RuntimeError(f"Missing setup input {path.relative_to(ROOT)}.")
 
-    expected = (FRONTEND / ".bun-version").read_text().strip()
-    if run(["bun", "--version"], capture=True).stdout.strip() != expected:
-        raise RuntimeError(f"Use Bun {expected} on PATH. See docs/getting-started.md.")
+    run(["bun", "scripts/check-bun.ts"], cwd=FRONTEND)
     pin = (BACKEND / ".python-version").read_text().strip()
     # Resolve dependencies before allowing a reset so a failure preserves local data.
     run(["uv", "lock"], cwd=BACKEND, env=uv_environment())

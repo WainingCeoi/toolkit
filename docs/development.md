@@ -28,6 +28,11 @@ load when you open it.
 Set `API_PORT` on the preview command if the API uses a port other than 8000.
 Use `bun run preview --port 5174` to preview alongside `make dev`.
 
+`make dev`, `make init`, and the frontend checks in `make test` accept the Bun
+range in [frontend/package.json](../frontend/package.json) (`engines.bun`).
+CI installs the exact release in [frontend/.bun-version](../frontend/.bun-version).
+You can upgrade Bun locally within the supported range without editing that file.
+
 Use `bun add` and `bun remove` in `frontend/`. Commit `package.json` and
 `bun.lock` together. The development launcher and CI use `bun ci`, and
 `make test` checks the prepared packages offline in a temporary workspace.

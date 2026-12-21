@@ -186,17 +186,8 @@ def prepare_backend(work, env, log):
 def prepare_frontend(work, env, log, workers):
     project = ROOT / "frontend"
     bun = shutil.which("bun")
-    expected = (project / ".bun-version").read_text().strip()
-    if (
-        not bun
-        or subprocess.run(
-            [bun, "--version"], check=False, env=env, capture_output=True, text=True
-        ).stdout.strip()
-        != expected
-    ):
-        raise ValueError(
-            f"Bun {expected} is required on PATH. See docs/getting-started.md."
-        )
+    if not bun:
+        raise ValueError("Bun is required on PATH. See docs/getting-started.md.")
     modules = project / "node_modules"
     if not modules.is_dir() or modules.is_symlink():
         raise ValueError(f"Frontend dependencies are missing. {PREPARE}")
@@ -216,6 +207,9 @@ def prepare_frontend(work, env, log, workers):
             ".DS_Store",
         ),
     )
+    if run_step("Check Bun version", [bun, "scripts/check-bun.ts"], source, env, log):
+        raise ValueError("Bun version check failed. See docs/getting-started.md.")
+
     # Bun verifies the prepared packages offline and builds private tool links.
     (source / "node_modules").mkdir()
     for entry in modules.iterdir():

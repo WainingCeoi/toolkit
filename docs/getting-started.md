@@ -4,7 +4,8 @@ On a Mac with Apple silicon, install these prerequisites before the first run.
 
 - macOS Command Line Tools (`xcode-select --install`) for Git, Make, and `python3`.
 - [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs and manages Python for Toolkit.
-- [Bun](https://bun.sh/docs/installation) on `PATH`, matching [frontend/.bun-version](../frontend/.bun-version).
+- [Bun](https://bun.sh/docs/installation) on `PATH`. Use a stable 1.x release
+  from 1.4.5 onward, including 1.5.0. Run `bun --version` to check.
 
 uv manages Toolkit's Python runtime using the pin in
 [backend/.python-version](../backend/.python-version).

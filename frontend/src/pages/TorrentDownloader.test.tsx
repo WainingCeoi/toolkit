@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, it, expect, vi } from 'bun:test'
+import { afterEach, beforeEach, describe, it, expect, mock, vi } from 'bun:test'
 import { ToolActiveContext } from '../toolHost'
 import TorrentDownloader from './TorrentDownloader'
 
@@ -11,7 +11,7 @@ const apiMock = {
   torrentDeviceSelect: vi.fn(),
 }
 
-vi.mock('../api', () => ({ api: apiMock }))
+mock.module('../api', () => ({ api: apiMock }))
 
 afterEach(() => {
   cleanup()
