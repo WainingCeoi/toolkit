@@ -4,9 +4,9 @@ version = "0.1.0"
 description = "FastAPI backend for Toolkit — media & file utilities engine + web API."
 requires-python = ">=3.14"
 dependencies = [
-    "fastapi>=0.168.1",
+    "fastapi>=0.168.4",
     "uvicorn>=0.58.0",
-    "python-multipart>=0.0.34",
+    "python-multipart>=0.0.37",
     "sse-starlette>=4.0.1",
     "python-dotenv>=1.2.4",
     "beautifulsoup4>=4.15.0",
@@ -18,7 +18,7 @@ dependencies = [
     "packaging>=26.4",
     "pillow>=13.0.0",
     "pillow-heif>=1.9.0",
-    "pymupdf>=2.2",
+    "pymupdf>=2.3",
     "pyyaml>=6.0.5",
     "requests>=2.34.2",
     "scandir-rs>=2.10.1",
@@ -32,7 +32,7 @@ toolkit = "toolkit_cli.main:main"
 
 # ruff is declared, not taken from PATH, so two machines lint identically.
 [dependency-groups]
-dev = ["pytest>=9.2.0", "httpx2>=2.18.1", "ruff>=0.17.7"]
+dev = ["pytest>=9.2.0", "httpx2>=2.18.1", "ruff>=0.17.8"]
 
 [build-system]
 requires = ["hatchling>=1.32.4"]
