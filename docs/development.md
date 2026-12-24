@@ -54,18 +54,40 @@ stores.
 Run `make dev` and stop it with **Ctrl-C** to prepare a fresh checkout for testing.
 For setup without launching services, run `(cd backend && uv sync --locked --dev)`
 and `(cd frontend && bun ci)` from the project root.
-`make test` prints its temporary run directory, which contains `backend.log` and
-`frontend.log` for the selected suites, including the frontend build results.
-The terminal shows live pytest case counts and Bun file and case counts.
-Piped output and CI show a single test summary. The remaining checks appear
-under backend and frontend headings. Failures include the tail of the relevant
-step's log. Press **Ctrl-C**
-to stop both suites.
+Run `make test` for both suites, Ruff lint and formatting, ESLint, TypeScript
+and the frontend build. Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` to
+run one side with its checks. Select paths relative to each package. Use
+pytest's `-k` or `-m` and Bun's `-t` or `--test-name-pattern` for filters.
 
-Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` for one suite and its checks.
-`TEST_WORKERS=auto` lets Bun choose the number of frontend workers. A
-positive integer sets the worker limit, and `TEST_WORKERS=0` runs serially.
-Pytest always runs serially.
+```bash
+make test TEST_SUITE=backend TEST_WORKERS=2 BACKEND_TEST_ARGS='tests/test_cli.py -k gather'
+make test FRONTEND_TEST_ARGS='src/Layout.test.tsx -t navigation'
+```
+
+The second command still runs the full backend. Both examples are partial
+runs. Each Python worker uses its own temporary home, caches and SQLite files.
+
+Pytest workers take cases from one shared queue as they finish. The default
+is six workers locally and three in CI. The launcher budgets CPU and available
+memory across pytest and Bun. It limits Bun to the selected files and runs the
+suites in sequence when only one fits.
+
+| Option | Effect |
+| --- | --- |
+| `TEST_WORKERS=auto` | Size the pools from available resources at startup. |
+| `TEST_WORKERS=2` | Request up to two workers per suite. Any positive integer is valid. |
+| `TEST_WORKERS=0` | Run the suites in sequence and disable internal parallelism. |
+
+The terminal shows one row per suite. Each backend dot represents a worker
+from setup through teardown. A filled dot means busy, an empty dot means idle.
+The pool size stays fixed during the run. Bun shows file and test counts
+separately. CI prints plain progress every ten seconds and at completion.
+Redirected local output includes a final summary.
+
+The runner prints a temporary directory containing the selected suites'
+`backend.log`, `frontend.log`, JUnit XML and pytest case records. It checks
+the selection against the final reports. Missing, empty or inconsistent
+results fail the run. Press **Ctrl-C** to stop both suites.
 
 [GitHub Actions](../.github/workflows/ci.yml) runs `make test` on Ubuntu 24.04
 for pull requests, pushes to `main`, and manual runs from the Actions tab.

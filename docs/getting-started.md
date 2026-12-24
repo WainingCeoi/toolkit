@@ -29,7 +29,8 @@ port 8000. Keep Terminal open while using the app and press **Ctrl-C** to stop
 both services.
 
 After preparing the checkout, run `make test` to run both test suites in
-parallel, followed by the remaining checks and the frontend build.
+parallel, followed by the remaining checks and the frontend build. See
+[Checks](development.md#checks) for worker limits, filters and reports.
 
 Start from **工作台 / Workspace** or open **工具库 / Tool Library** for all
 enabled tools. Press **/** to search by Chinese or English name in either
