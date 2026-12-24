@@ -16,6 +16,10 @@ def frontend_progress(log, files):
     # Parallel Bun workers repeat file headers as they switch between cases.
     output = log.read_text(errors="replace")
     shown = set(re.findall(r"^(src/[^\n]+\.test\.\w+):$", output, re.MULTILINE))
+    # Name filters suppress headers for files with no matching case.
+    report = log.with_suffix(".xml")
+    if report.is_file():
+        shown = {row.get("file") for row in ET.parse(report).findall("testsuite")}
     cases = Counter(re.findall(r"^\((pass|fail|skip|todo)\) ", output, re.MULTILINE))
     return dict(
         total=len(files),
@@ -95,7 +99,7 @@ class ProgressDisplay:
                     if name == "frontend"
                     else read_progress(self.reports, self.workers)
                 )
-            except (OSError, ValueError, TypeError):
+            except (OSError, ValueError, TypeError, ET.ParseError):
                 counts = {}  # The final read below is strict.
             self.rows[name] = progress_line(name, counts, elapsed, status, columns)
         lines = tuple(self.rows.values())
