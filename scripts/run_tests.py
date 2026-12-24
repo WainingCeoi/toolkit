@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -13,11 +12,11 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
+from check_options import selection
 from process_groups import stop_groups
 from suite_progress import ProgressDisplay
 
 ROOT = Path(__file__).resolve().parents[1]
-SUITES = ("backend", "frontend")
 PREPARE = "Run make dev to prepare dependencies, then retry make test."
 pending_signal = None
 
@@ -115,7 +114,7 @@ def test_environment(work):
     return env
 
 
-def prepare_backend(work, env, log):
+def prepare_backend(work, env, log, workers, args):
     project = ROOT / "backend"
     venv = project / ".venv"
     python = venv / "bin" / "python"
@@ -161,20 +160,23 @@ def prepare_backend(work, env, log):
         PYTHONDONTWRITEBYTECODE="1",
         PYTHON_DOTENV_DISABLED="1",
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
-        TOOLKIT_PYTEST_PROGRESS=str(log.with_suffix(".jsonl")),
+        CHECK_REPORTS=str(log.parent),
         SUB_DB_PATH=str(source / "data" / "sub.db"),
         RUFF_CACHE_DIR=str(work / "cache" / "ruff"),
     )
-    print("  Pytest runs serially.", flush=True)
     test = [
         python,
         "-m",
         "pytest",
+        *workers.pytest_args(),
         "-p",
         "pytest_progress",
         "-q",
         "--basetemp",
         work / "pytest",
+        "--junitxml",
+        log.with_suffix(".xml"),
+        *args,
     ]
     checks = (
         ("Ruff lint", [ruff, "check", "src", "tests"]),
@@ -183,7 +185,7 @@ def prepare_backend(work, env, log):
     return SuiteChecks(source, env, ("Pytest", test), checks)
 
 
-def prepare_frontend(work, env, log, workers):
+def prepare_frontend(work, env, log, workers, args):
     project = ROOT / "frontend"
     bun = shutil.which("bun")
     if not bun:
@@ -225,11 +227,15 @@ def prepare_frontend(work, env, log, workers):
     if status:
         raise ValueError(PREPARE)
 
-    test = [bun, "run", "test"]
-    if workers == "auto":
-        test.append("--parallel")
-    elif int(workers) > 1:
-        test.append(f"--parallel={workers}")
+    test = [
+        bun,
+        "run",
+        "test",
+        "--reporter=junit",
+        f"--reporter-outfile={log.with_suffix('.xml')}",
+        *workers.bun_args(),
+        *args,
+    ]
     checks = (
         ("ESLint", [bun, "run", "lint"]),
         ("TypeScript and Bun build", [bun, "run", "build"]),
@@ -246,17 +252,9 @@ def record_error(log, error):
     print(f"  {error}", flush=True)
 
 
-def run_test_suites(suites, reports):
+def run_test_suites(suites, reports, display):
     if not suites:
         return {}
-    frontend = suites.get("frontend")
-    files = set()
-    if frontend:
-        files = {
-            str(path.relative_to(frontend.source))
-            for path in (frontend.source / "src").rglob("*.test.*")
-        }
-    display = ProgressDisplay(reports, files)
     running = {}
     errors = {}
     try:
@@ -286,7 +284,9 @@ def run_test_suites(suites, reports):
     results = dict.fromkeys(suites, False)
     for name, step in running.items():
         try:
-            results[name] = step.finish() == 0
+            status = step.finish()
+            report_status = display.check_report(name)
+            results[name] = not (status or report_status)
         except OSError as exc:
             errors[name] = exc
     for name, error in errors.items():
@@ -295,20 +295,18 @@ def run_test_suites(suites, reports):
 
 
 def main():
-    suite = os.environ.get("TEST_SUITE", "all")
-    workers = os.environ.get("TEST_WORKERS", "auto")
-    if suite not in ("all", *SUITES):
-        print("TEST_SUITE must be all, backend, or frontend.")
-        return 2
-    if workers != "auto" and not re.fullmatch(r"0|[1-9][0-9]*", workers):
-        print("TEST_WORKERS must be auto, 0, or a positive integer.")
+    started = time.monotonic()
+    try:
+        selected, files, partial, workers = selection(ROOT)
+    except ValueError as error:
+        print(error)
         return 2
 
-    selected = SUITES if suite == "all" else (suite,)
     reports = Path(tempfile.mkdtemp(prefix="toolkit-test-"))
     print(f"Reports: {reports}", flush=True)
-    if suite != "all":
-        print(f"Partial run: {suite} only.", flush=True)
+    if partial:
+        print(f"Partial run · {', '.join(selected)}", flush=True)
+    display = ProgressDisplay(selected, reports, workers.backend, files)
     signal.signal(signal.SIGINT, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
     results = {}
@@ -325,15 +323,18 @@ def main():
                 )
                 try:
                     env = test_environment(work)
-                    if name == "backend":
-                        suites[name] = prepare_backend(work, env, log)
-                    else:
-                        suites[name] = prepare_frontend(work, env, log, workers)
+                    prepare = prepare_backend if name == "backend" else prepare_frontend
+                    suites[name] = prepare(work, env, log, workers, selected[name])
                 except (OSError, ValueError) as exc:
                     record_error(log, exc)
                     results[name] = False
 
-            results.update(run_test_suites(suites, reports))
+            if workers.concurrent:
+                results.update(run_test_suites(suites, reports, display))
+            else:
+                for name, checks in suites.items():
+                    results.update(run_test_suites({name: checks}, reports, display))
+                    display.shown = ()
             for name, suite_checks in suites.items():
                 print(f"\n{name.capitalize()} code checks", flush=True)
                 log = reports / f"{name}.log"
@@ -351,14 +352,13 @@ def main():
     except TestInterruptedError as exc:
         print(f"\nTest run interrupted. Reports: {reports}", flush=True)
         return 128 + exc.signum
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         print(f"\n{exc} Reports: {reports}", flush=True)
         return 128 + pending_signal if pending_signal is not None else 1
 
-    print()
-    for name in selected:
-        result = "passed" if results[name] else "failed"
-        print(f"{name}: {result} ({reports / f'{name}.log'})")
+    statuses = {name: int(not passed) for name, passed in results.items()}
+    display.summary(statuses, time.monotonic() - started, partial)
+    print(f"Reports: {reports}")
     return 0 if all(results.values()) else 1
 
 

@@ -28,17 +28,6 @@ TEMPLATE = BACKEND / ".env.example"
 PYTHON = BACKEND / ".venv/bin/python"
 DEFAULT_DB = BACKEND / "data/sub.db"
 LOOPBACK = "127.0.0.1"
-APP_COMMAND = re.compile(
-    r"python[\d.]*|bun(?: .*)?|uv|uvicorn",
-    re.IGNORECASE,
-)
-JEDI_SERVER = re.compile(
-    r"/\S*/python[\d.]* /\S*/run-jedi-language-server\.py"
-    r"|/\S*/python[\d.]* /\S*/jedilsp/jedi/inference/compiled/subprocess/__main__\.py"
-    r" /\S*/jedilsp [\d.]+",
-    re.IGNORECASE,
-)
-
 # ports.free_port only uses the standard library. Check ports before uv sync.
 sys.path.insert(0, str(BACKEND / "src"))
 from toolkit_api.ports import free_port  # noqa: E402
@@ -88,13 +77,13 @@ def preparation_options():
         FRONTEND / "bun.lock",
         FRONTEND / "bunfig.toml",
     ):
-        if not path.is_file():
+        if not path.is_file() or path.resolve() != path:
             raise RuntimeError(f"Missing setup input {path.relative_to(ROOT)}.")
 
     run(["bun", "scripts/check-bun.ts"], cwd=FRONTEND)
     pin = (BACKEND / ".python-version").read_text().strip()
     # Resolve dependencies before allowing a reset so a failure preserves local data.
-    run(["uv", "lock"], cwd=BACKEND, env=uv_environment())
+    run(["uv", "lock", "--check"], cwd=BACKEND, env=uv_environment())
     return pin
 
 
@@ -183,16 +172,52 @@ def check_port(name, port):
         ) from exc
 
 
-def external_jedi_server(pid):
-    ps = shutil.which("ps")
-    if not ps:
+def is_consumer(pid, cwd):
+    """A checkout cwd alone is common for shells and external editor helpers."""
+    result = run(["ps", "-ww", "-p", pid, "-o", "command="], capture=True, check=False)
+    arguments = result.stdout.replace(str(ROOT) + "/", "./").split()
+    if not arguments:
         return False
-    result = run([ps, "-ww", "-p", pid, "-o", "command="], capture=True, check=False)
-    command = result.stdout.strip()
-    return (
-        result.returncode == 0
-        and f"{ROOT}/" not in command
-        and JEDI_SERVER.fullmatch(command) is not None
+    program, *args = arguments
+    if Path(program).name == "uv" and args[:1] == ["run"]:
+        args = args[1:]
+        while args and args[0] in {"--locked", "--frozen", "--no-sync", "--offline"}:
+            args = args[1:]
+        if not args:
+            return False
+        program, *args = args
+    if re.fullmatch(r"python[\d.]*", Path(program).name, re.I):
+        while args and args[0] in {"-m", "-B", "-s", "-I", "-E", "-u", "-S"}:
+            args = args[1:]
+        if not args or args[0].startswith("-"):
+            return False
+        program, *args = args
+        if (cwd / program).resolve() in {
+            ROOT / "scripts/run_tests.py",
+            ROOT / "scripts/dev.py",
+        }:
+            return True
+    program = Path(program).name
+    if program == "uvicorn":
+        return "toolkit_api.main:app" in args
+    if program == "bun":
+        if args[:1] == ["run"]:
+            args = args[1:]
+        return bool(args) and Path(args[0]).name in {
+            "dev",
+            "preview",
+            "serve.ts",
+            "test",
+            "build",
+            "typecheck",
+            "lint",
+            "ci",
+            "install",
+            "eslint",
+            "eslint.js",
+        }
+    return program in {"toolkit_api.host", "toolkit", "pytest"} or (
+        program == "ruff" and args[:1] in (["check"], ["format"])
     )
 
 
@@ -222,23 +247,17 @@ def check_idle():
             path = Path(item[1:])
             if path != ROOT and ROOT not in path.parents:
                 continue
-            # A checkout executable is stronger evidence than a name prefix
-            # on a process which merely inherited the checkout's cwd.
-            local_executable = descriptor == "txt" and command.lower().startswith(
-                ("python", "bun", "uv")
+            local_executable = descriptor == "txt" and (
+                path.is_relative_to(BACKEND / ".venv")
+                or path.is_relative_to(FRONTEND / "node_modules")
+                or os.access(path, os.X_OK)
             )
-            app_cwd = descriptor == "cwd" and APP_COMMAND.fullmatch(command)
             database = path.name.endswith((".db", ".db-wal", ".db-shm", ".db-journal"))
-            if local_executable or app_cwd or database:
-                # A passive editor server can inherit the checkout cwd.
-                # An open SQLite file or checkout executable still blocks reset.
-                if (
-                    descriptor == "cwd"
-                    and not database
-                    and command.lower().startswith("python")
-                    and external_jedi_server(pid)
-                ):
-                    continue
+            if (
+                local_executable
+                or database
+                or (descriptor == "cwd" and is_consumer(pid, path))
+            ):
                 raise RuntimeError(
                     f"Stop {command} (PID {pid}) before resetting this checkout."
                 )
@@ -419,10 +438,17 @@ def dev():
 def init():
     from reset_local import reset_checkout
 
+    if not sys.stdin.isatty():
+        raise RuntimeError(
+            "Reset requires an interactive terminal. Nothing was deleted."
+        )
     check_idle()
     pin = preparation_options()
-    # Validate the committed inputs before approving any reset.
-    run(["bun", "ci", "--lockfile-only", "--offline"], cwd=FRONTEND)
+    # Even a lockfile-only install must not rewrite the checkout on cancellation.
+    with tempfile.TemporaryDirectory() as scratch:
+        for name in ("package.json", "bun.lock", "bunfig.toml"):
+            shutil.copyfile(FRONTEND / name, Path(scratch) / name)
+        run(["bun", "ci", "--lockfile-only", "--offline"], cwd=scratch)
 
     def ready_to_reset():
         run(["uv", "python", "install", pin], cwd=BACKEND, env=uv_environment())
