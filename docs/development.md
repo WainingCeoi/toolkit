@@ -17,8 +17,9 @@ bind to loopback. If a requested port is occupied, choose another port or stop
 the process using it. Bun's API proxy and the backend's development CORS origins
 follow these settings.
 
-After editing `backend/pyproject.toml`, run `make dev` to refresh the environment.
-Commit any resulting changes to `backend/uv.lock` with the project metadata.
+After changing dependencies in `backend/pyproject.toml`, run
+`uv lock --project backend` and commit the updated lockfile with the manifest.
+Both `make dev` and `make init` check the lockfile before preparing dependencies.
 
 With the API running, preview a frontend build locally by running
 `bun run build` and then `bun run preview` from `frontend/`.
@@ -41,13 +42,15 @@ isolated environment with Happy DOM. The test setup blocks network requests.
 
 ## Local reset
 
-Run `make init` only when you want to reset this checkout. The preview uses
+Run `make init` only when you want to reset this checkout. Stop the app,
+test runner and any process holding a local database first. The preview uses
 Git's ignore rules, including local and global exclusions. It can include
 `backend/.env`, SQLite data and saved device settings, dependencies, build output,
 caches, ignored local notes, and editor settings. Make a choice for any nested
 repository in the preview, then type `reset` to approve the listed deletions.
 The command rebuilds the dependencies, backend configuration, and local SQLite
-stores.
+stores, then exits. Tracked files, ordinary untracked files and external
+symlink targets are preserved. Cancellation or a changed preview stops the reset.
 
 ## Checks
 

@@ -39,11 +39,16 @@ def _git_ignored(root: Path) -> tuple[dict, set[tuple[str, ...]]]:
     ):
         env.pop(key, None)
 
-    def git(*args: str) -> bytes:
+    def git(*args: str, data=None, codes=(0,)) -> bytes:
         result = subprocess.run(
-            ["git", *args], cwd=root, env=env, capture_output=True, check=False
+            ["git", *args],
+            cwd=root,
+            env=env,
+            input=data,
+            capture_output=True,
+            check=False,
         )
-        if result.returncode:
+        if result.returncode not in codes:
             raise RuntimeError(
                 os.fsdecode(result.stderr).strip() or "Git inventory failed."
             )
@@ -82,8 +87,8 @@ def _git_ignored(root: Path) -> tuple[dict, set[tuple[str, ...]]]:
     ignored = git(
         "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"
     )
-    # Git lists an entire ignored directory only when it contains no tracked paths.
-    # Otherwise the output contains the individual ignored siblings.
+    # --directory can also name unignored parents containing only ignored children.
+    ignored = git("check-ignore", "--stdin", "-z", data=ignored, codes=(0, 1))
     tree: dict = {}
     for raw in ignored.split(b"\0"):
         if not raw:
@@ -272,6 +277,10 @@ def _category(path: str) -> str:
         return "saved subscriptions and BitComet settings"
     if location.name.startswith(".env"):
         return "local configuration"
+    if location.is_relative_to(".local-docs"):
+        return "local notes and reports"
+    if location.parts[0] in {".idea", ".vscode", ".claude"}:
+        return "local editor settings"
     if location.is_relative_to("frontend/dist"):
         return "build output"
     return "other ignored local state"
@@ -322,9 +331,6 @@ def _delete(fd: int, plan: dict[str, Deletion], deleted_links: dict) -> None:
 
 def reset_checkout(root: Path, check_idle: Callable[[], None]) -> bool:
     """Delete exactly the confirmed ignored paths. Return False on cancellation."""
-    if not sys.stdin.isatty():
-        print("Reset cancelled. Use an interactive terminal to confirm deletion.")
-        return False
     root = root.resolve()
     with _directory(root) as fd:
         root_info = os.fstat(fd)
