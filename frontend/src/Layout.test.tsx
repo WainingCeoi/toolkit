@@ -25,20 +25,14 @@ vi.mock('./pages', () => ({
   isToolSlug: (slug: string) => ['web-images-to-pdf', 'cache-purge'].includes(slug),
 }))
 
-const manifest = [{ name: 'Files & Tools', tools: [
-  { slug: 'web-images-to-pdf', title: '🌐 Web Images to PDF', description: 'Capture images from a web page.' },
-  { slug: 'cache-purge', title: '🧹 Cache Purge', description: 'Find and remove junk files.' },
-] }]
-
 let locale: string
 beforeEach(() => {
   locale = 'zh-CN'
   Object.defineProperty(navigator, 'language', { configurable: true, get: () => locale })
   localStorage.clear()
   sessionStorage.clear()
-  vi.spyOn(window as Window, 'fetch').mockImplementation(async url => Response.json(
-    String(url).endsWith('/health') ? { ok: true, ffmpeg: true, soffice: true } : manifest,
-  ))
+  vi.spyOn(window as Window, 'fetch').mockImplementation(async () =>
+    Response.json({ ok: true, ffmpeg: true, soffice: true }))
 })
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })

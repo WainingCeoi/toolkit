@@ -87,7 +87,6 @@ code { font: .95em var(--mono); overflow-wrap: anywhere; }
 .page-head .icon-button { color: var(--muted); width: 34px; height: 34px; border-radius: 8px; }
 .icon-button:hover { background: var(--panel-2); }
 .loading { padding-top: 90px; color: var(--muted); }
-.service-error { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); color: var(--red-text); font-size: 12px; }
 .tool-search { position: absolute; right: 0; top: calc(var(--head-h)/2 - 18px); display: flex; align-items: center; gap: 8px; width: 220px; height: 36px; padding: 0 9px 0 11px; border-radius: 10px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--edge); z-index: 2; font-size: 13px; }
 .tool-search:focus-within { border-color: var(--blue); }
 .tool-search input { min-width: 0; flex: 1; border: 0; color: var(--text); background: transparent; outline: none; }

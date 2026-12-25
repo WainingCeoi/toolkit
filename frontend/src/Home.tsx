@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { GROUP_LABELS, TOOL_DETAILS, TOOL_GROUPS, toolPath, type EnabledTool, type ToolGroup } from './tools'
+import { GROUP_LABELS, TOOL_DETAILS, TOOL_GROUPS, toolPath, type CatalogTool, type ToolGroup } from './tools'
 import { useI18n } from './i18n'
 import { activeTask, type Task } from './tasks'
 import Icon from './components/Icon'
@@ -10,7 +10,7 @@ import DocumentStrip from './components/DocumentStrip'
 import { Meter, StatusIcon } from './components/ProgressPanel'
 import EmptyState from './components/EmptyState'
 
-const shortcuts = ['remux', 'doc-to-markdown', 'file-gatherer', 'cache-purge']
+const shortcuts = ['remux', 'doc-to-markdown', 'file-gatherer', 'cache-purge'] as const
 
 function TaskList({ tasks, empty }: { tasks: Task[]; empty: string }) {
   const { t } = useI18n()
@@ -64,10 +64,10 @@ export function TaskCenter({ tasks }: { tasks: Task[] }) {
   )
 }
 
-export function Library({ tools }: { tools: EnabledTool[] }) {
+export function Library({ tools }: { tools: CatalogTool[] }) {
   const { t } = useI18n()
   const [group, setGroup] = useState<ToolGroup | 'all'>('all')
-  const options = ['all', ...TOOL_GROUPS.filter(g => tools.some(tool => tool.group === g))] as const
+  const options = ['all', ...TOOL_GROUPS] as const
   return (
     <>
       <header className="page-head"><h1>{t('工具库', 'Tool Library')}</h1></header>
@@ -91,19 +91,16 @@ export function Library({ tools }: { tools: EnabledTool[] }) {
   )
 }
 
-export default function Home({ tools, tasks }: { tools: EnabledTool[]; tasks: Task[] }) {
+export default function Home({ tasks }: { tasks: Task[] }) {
   const { t } = useI18n()
-  const ordered = [...tools].sort((a, b) =>
-    (shortcuts.indexOf(a.slug) < 0 ? 4 : shortcuts.indexOf(a.slug)) -
-    (shortcuts.indexOf(b.slug) < 0 ? 4 : shortcuts.indexOf(b.slug)))
   const recent = [...tasks].sort((a, b) => Number(activeTask(b)) - Number(activeTask(a))).slice(0, 4)
   return (
     <>
       <header className="page-head"><h1>{t('工作台', 'Workspace')}</h1></header>
       <section className="shortcuts" aria-label={t('常用工具', 'Quick access')}>
-        {ordered.slice(0, 4).map(tool => (
-          <Link key={tool.slug} to={toolPath(tool.slug)}>
-            <ToolIcon slug={tool.slug} />{tool.title}
+        {shortcuts.map(slug => (
+          <Link key={slug} to={toolPath(slug)}>
+            <ToolIcon slug={slug} />{t(...TOOL_DETAILS[slug].title)}
           </Link>
         ))}
       </section>

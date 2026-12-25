@@ -31,7 +31,6 @@ from .routers import (
     webpdf,
     whatsapp,
 )
-from .routers.meta import disabled_slugs
 from .state import AppState, build_state
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -102,30 +101,25 @@ def create_app(state: AppState | None = None) -> FastAPI:
                 route.description = notes.strip()
         app.include_router(router, prefix=prefix)
 
-    for api_router in (meta.router, fs.router, jobs.router):
-        mount_routes(api_router)
-
-    # TOOLKIT_DISABLED_TOOLS is a kill switch: disabled routers are never mounted.
-    disabled = disabled_slugs()
-    for slug, api_router in (
-        ("magnet-scraper", magnet.router),
-        ("remux", remux.router),
-        ("file-gatherer", gather.router),
-        ("cache-purge", purge.router),
-        ("photos-library-filter", photofilter.router),
-        ("web-images-to-pdf", webpdf.router),
-        ("doc-to-pdf", docpdf.router),
-        ("doc-to-markdown", docmd.router),
-        ("subscription", subs.router),
-        ("dep-upgrade", depsync.router),
-        ("torrent-downloader", torrent.router),
-        ("whatsapp", whatsapp.router),
+    for api_router in (
+        meta.router,
+        fs.router,
+        jobs.router,
+        magnet.router,
+        remux.router,
+        gather.router,
+        purge.router,
+        photofilter.router,
+        webpdf.router,
+        docpdf.router,
+        docmd.router,
+        subs.router,
+        depsync.router,
+        torrent.router,
+        whatsapp.router,
     ):
-        if slug not in disabled:
-            mount_routes(api_router)
-    # Public /sub/{id} for proxy clients; gated by SUB_ACCESS_TOKEN in the router.
-    if "subscription" not in disabled:
-        mount_routes(subs.public_router, prefix="")
+        mount_routes(api_router)
+    mount_routes(subs.public_router, prefix="")
 
     # The built frontend, mounted last so it only catches unmatched paths.
     if not provided:

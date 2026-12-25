@@ -33,7 +33,7 @@ parallel, followed by the remaining checks and the frontend build. See
 [Checks](development.md#checks) for worker limits, filters and reports.
 
 Start from **工作台 / Workspace** or open **工具库 / Tool Library** for all
-enabled tools. Press **/** to search by Chinese or English name in either
+twelve tools. Press **/** to search by Chinese or English name in either
 interface language. New tools appear at the end of **已打开 / Open tools**.
 Switching tools keeps their positions and form entries intact. Reloading
 the tab restores the list in most recently used order.

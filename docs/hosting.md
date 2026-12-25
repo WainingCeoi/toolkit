@@ -3,8 +3,7 @@
 ## Settings and saved data
 
 Copy [backend/.env.example](../backend/.env.example) to `backend/.env`, edit it,
-and restart Toolkit. The example explains settings for subscription links,
-hiding tools you do not use, and other optional customizations.
+and restart Toolkit.
 
 Saved subscriptions and BitComet connections are stored locally in `backend/data/`
 by default. This folder can contain connection credentials, so keep it private.
@@ -26,5 +25,3 @@ the project root to serve the built frontend and API on your network.
 Open the printed address. Set `HOST=127.0.0.1` on the launcher to serve only on
 this Mac. Use LAN hosting only on a trusted network because the app has no login
 and other devices can run its tools, including those that move or delete files.
-To hide WhatsApp Chat Exporter on a LAN host, include `whatsapp` in
-`TOOLKIT_DISABLED_TOOLS` and restart Toolkit.

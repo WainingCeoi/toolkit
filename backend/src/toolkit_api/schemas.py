@@ -1,4 +1,4 @@
-"""Shared Pydantic schemas (jobs, tools manifest, health)."""
+"""Shared Pydantic schemas for jobs, health and folder selection."""
 
 from __future__ import annotations
 
@@ -37,17 +37,6 @@ class JobOut(BaseModel):
 
 class JobStartedOut(BaseModel):
     job_id: str
-
-
-class ToolOut(BaseModel):
-    slug: str
-    title: str  # emoji included, e.g. "🧲 Magnet Scraper"
-    description: str
-
-
-class CategoryOut(BaseModel):
-    name: str  # emoji included, e.g. "🎬 Media"
-    tools: list[ToolOut]
 
 
 class HealthOut(BaseModel):

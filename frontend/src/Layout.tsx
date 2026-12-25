@@ -7,7 +7,7 @@ import Preferences from './components/Preferences'
 import { useI18n } from './i18n'
 import Home, { TaskCenter, Library } from './Home'
 import { PAGES, isToolSlug, type ToolSlug } from './pages'
-import { enabledTools, TOOL_DETAILS, toolPath, type EnabledTool } from './tools'
+import { toolCatalog, TOOL_DETAILS, toolPath, type CatalogTool } from './tools'
 import Icon from './components/Icon'
 import { readSession, writeSession } from './sessionStore'
 import { nextTabAfterClose, parseToolSlug, restoreTabs, tabOrder } from './tabs'
@@ -16,7 +16,7 @@ import {
   ToolBackContext, type ToolActivity,
 } from './toolHost'
 import { activeTask, workspaceTasks, type Activity } from './tasks'
-import type { Category, Health } from './types/api'
+import type { Health } from './types/api'
 
 const TABS_KEY = 'toolkit.openTabs'
 const sections = [
@@ -25,7 +25,7 @@ const sections = [
   ['/library', ['工具库', 'Tool Library'], 'package'],
 ] as const
 
-function ToolSearch({ tools }: { tools: EnabledTool[] }) {
+function ToolSearch({ tools }: { tools: CatalogTool[] }) {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
@@ -86,7 +86,7 @@ function ToolSearch({ tools }: { tools: EnabledTool[] }) {
 
 function ServiceStatus() {
   const { t } = useI18n()
-  const [health, setHealth] = useState<Health | null>(null)
+  const [health, setHealth] = useState<Health | null>()
   useEffect(() => {
     const loader = retryingLoad(api.health, setHealth, () => setHealth(null))
     window.addEventListener('focus', loader.reload)
@@ -97,7 +97,9 @@ function ServiceStatus() {
   }, [])
   return (
     <details className="service-status">
-      <summary><Icon name="monitor" size={16} />{health ? t('本地服务', 'Local services') : t('正在连接服务', 'Connecting…')}<Icon name="chevron" size={13} /></summary>
+      <summary><Icon name="monitor" size={16} />{health === null
+        ? t('正在重新连接', 'Reconnecting…')
+        : health ? t('本地服务', 'Local services') : t('正在连接服务', 'Connecting…')}<Icon name="chevron" size={13} /></summary>
       {health && (['ffmpeg', 'soffice'] as const).map(key => (
         <div key={key}>
           {key === 'ffmpeg' ? 'FFmpeg' : 'LibreOffice'}
@@ -130,10 +132,7 @@ export default function Layout() {
   const { t } = useI18n()
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const [categories, setCategories] = useState<Category[]>([])
-  const [toolsError, setToolsError] = useState(false)
-  const [loaded, setLoaded] = useState(false)
-  const tools = useMemo(() => enabledTools(categories, t), [categories, t])
+  const tools = useMemo(() => toolCatalog(t), [t])
   const { jobs, dismiss } = useJobs()
   const [busy, setBusy] = useState<Record<string, number>>({})
   const [activities, setActivities] = useState<Record<string, Activity>>({})
@@ -193,19 +192,6 @@ export default function Layout() {
     sidebar.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
   }, [pathname])
 
-  useEffect(() => {
-    const loader = retryingLoad(api.tools, (cats: Category[]) => {
-      setCategories(cats)
-      setLoaded(true)
-      setToolsError(false)
-    }, () => setToolsError(true))
-    window.addEventListener('focus', loader.reload)
-    return () => {
-      loader.stop()
-      window.removeEventListener('focus', loader.reload)
-    }
-  }, [])
-
   return (
     <div className="frame">
       <a className="skip-link" href="#workspace-content" onClick={e => { e.preventDefault(); main.current?.focus() }}>{t('跳到主要内容', 'Skip to main content')}</a>
@@ -247,14 +233,12 @@ export default function Layout() {
       <main id="workspace-content" tabIndex={-1} ref={main} onScroll={e => scrolls.current.set(pathname, e.currentTarget.scrollTop)}>
         <div className="workspace">
           <ToolSearch tools={tools} />
-          {toolsError && <p className="service-error" role="alert">{t('服务连接失败，正在重试…', 'Service unavailable. Retrying…')}</p>}
-          {pathname === '/' && <Home tools={tools} tasks={tasks} />}
+          {pathname === '/' && <Home tasks={tasks} />}
           {pathname === '/library' && <Library tools={tools} />}
           {pathname === '/jobs' && <TaskCenter tasks={tasks} />}
           {!activeSlug && !sections.some(([path]) => path === pathname) && (
             <p className="loading">{t('找不到页面，', 'Page not found. ')}<Link to="/">{t('返回工作台', 'Back to workspace')}</Link></p>
           )}
-          {!loaded && !toolsError && !activeSlug && pathname !== '/jobs' && <p role="status">{t('正在载入工具…', 'Loading tools…')}</p>}
           <ToolBackContext.Provider value={goBack}>
             <ToolBusyContext.Provider value={setToolBusy}>
               <ToolActivityContext.Provider value={publish}>

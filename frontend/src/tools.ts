@@ -1,5 +1,4 @@
 import type { IconName } from './components/Icon'
-import type { Category } from './types/api'
 import type { ToolSlug } from './pages'
 import type { Translate } from './i18n'
 
@@ -15,6 +14,7 @@ export const GROUP_LABELS = {
 type ToolDetail = {
   title: [string, string]
   shortTitle?: [string, string]
+  keywords?: string
   group: ToolGroup
   icon: IconName
   color: string
@@ -23,6 +23,7 @@ type ToolDetail = {
 
 export const TOOL_DETAILS: Record<ToolSlug, ToolDetail> = {
   remux: {
+    keywords: 'Remux Processor FFmpeg',
     title: ['视频重封装', 'Video Remux'], group: 'media', icon: 'film', color: '#7956db',
     description: ['无损重封装并选择音轨和字幕', 'Choose tracks and subtitles without re-encoding'],
   },
@@ -39,15 +40,18 @@ export const TOOL_DETAILS: Record<ToolSlug, ToolDetail> = {
     description: ['把网页中的图片合成一本 PDF', 'Combine images from a webpage into one PDF'],
   },
   'doc-to-pdf': {
+    keywords: 'Doc to PDF LibreOffice',
     title: ['Word 转 PDF', 'Word to PDF'], group: 'documents', icon: 'file', color: '#2b66e3',
     description: ['接受修订、移除批注并批量转换', 'Accept changes, remove comments and convert in batches'],
   },
   'doc-to-markdown': {
+    keywords: 'MinerU',
     shortTitle: ['转 Markdown', 'Doc to Markdown'],
     title: ['文档转 Markdown', 'Doc to Markdown'], group: 'documents', icon: 'markdown', color: '#7852d5',
     description: ['提取 PDF、Office 和图片中的内容', 'Extract content from PDFs, Office files and images'],
   },
   whatsapp: {
+    keywords: 'WhatsApp Chat Exporter ZIP',
     title: ['WhatsApp 导出', 'WhatsApp Export'], group: 'documents', icon: 'chat', color: '#069975',
     description: ['将聊天记录和本地附件打包', 'Export a chat and its local attachments'],
   },
@@ -69,6 +73,7 @@ export const TOOL_DETAILS: Record<ToolSlug, ToolDetail> = {
     description: ['升级项目依赖和 GitHub Actions', 'Update dependencies and GitHub Actions'],
   },
   subscription: {
+    keywords: 'Optimized-IP Subscription vmess vless trojan Cloudflare Shadowrocket Clash Surge',
     shortTitle: ['优选 IP 订阅', 'IP Subscriptions'],
     title: ['优选 IP 订阅', 'Optimized IP Subscription'], group: 'network', icon: 'globe', color: '#287eca',
     description: ['替换代理地址并生成订阅链接', 'Replace proxy addresses and generate subscription links'],
@@ -77,15 +82,12 @@ export const TOOL_DETAILS: Record<ToolSlug, ToolDetail> = {
 
 export const toolPath = (slug: ToolSlug) => '/tools/' + slug
 
-// Search both languages, including the server's original command names.
-export function enabledTools(categories: Category[], t: Translate) {
-  const manifest = new Map(categories.flatMap(category => category.tools.map(tool => [tool.slug, tool] as const)))
-  return (Object.keys(TOOL_DETAILS) as ToolSlug[]).filter(slug => manifest.has(slug)).map(slug => {
-    const { title, shortTitle, description, group, icon } = TOOL_DETAILS[slug]
-    const entry = manifest.get(slug)
-    const search = [slug, ...title, ...(shortTitle ?? []), ...description, ...GROUP_LABELS[group], entry?.title, entry?.description].join(' ').toLowerCase()
+export function toolCatalog(t: Translate) {
+  return (Object.keys(TOOL_DETAILS) as ToolSlug[]).map(slug => {
+    const { title, shortTitle, description, group, icon, keywords } = TOOL_DETAILS[slug]
+    const search = [slug, ...title, ...(shortTitle ?? []), ...description, ...GROUP_LABELS[group], keywords].join(' ').toLowerCase()
     return { slug, group, icon, search, title: t(...title), description: t(...description) }
   })
 }
 
-export type EnabledTool = ReturnType<typeof enabledTools>[number]
+export type CatalogTool = ReturnType<typeof toolCatalog>[number]

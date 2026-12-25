@@ -38,7 +38,6 @@ def pytest_configure(config):
     environment.setenv("PYTHON_DOTENV_DISABLED", "1")
     environment.setenv("APP_STATIC_DIR", str(root / "dist"))
     environment.setenv("SUB_DB_PATH", str(root / "sub.db"))
-    environment.setenv("TOOLKIT_DISABLED_TOOLS", "")
     environment.setenv("GIT_CONFIG_NOSYSTEM", "1")
     # Fixtures can live under this checkout when TMPDIR is set by make test.
     base_temp = config.getoption("basetemp")
