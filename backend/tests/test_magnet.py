@@ -22,31 +22,13 @@ def config_env(monkeypatch, tmp_path):
     return env_file
 
 
-def test_config_reads_only_magnet_settings_and_prefers_file_values(
+def test_config_updates_only_magnet_settings_and_prefers_file_values(
     client, config_env, monkeypatch
 ):
-    config_env.write_text(
-        "WEBSITE_URL='https://site.test'\n"
-        "CUTOFF_VIDEO='https://site.test/v3'\n"
-        "PRIVATE_TOKEN='keep-me-private'\n"
-    )
     monkeypatch.setenv("WEBSITE_URL", "https://old.test")
     monkeypatch.setenv("CUTOFF_VIDEO", "https://old.test/old")
-
-    resp = client.get("/api/magnet/config")
-
-    assert resp.status_code == 200
-    assert resp.json() == {
-        "website_url": "https://site.test",
-        "cutoff_video": "https://site.test/v3",
-        "website_url_set": True,
-        "cutoff_set": True,
-    }
-
-
-def test_config_save_trims_and_preserves_unrelated_env_contents(client, config_env):
-    unrelated = "# Backend settings\nPRIVATE_TOKEN='do not change # this'\n\n"
-    config_env.write_text(unrelated + "WEBSITE_URL='https://old.test'\n")
+    unrelated = "# Backend settings\nPRIVATE_TOKEN='do not change # this'\n"
+    config_env.write_text(unrelated + "\nWEBSITE_URL='https://old.test'\n")
 
     resp = client.put(
         "/api/magnet/config",
@@ -64,9 +46,9 @@ def test_config_save_trims_and_preserves_unrelated_env_contents(client, config_e
         "cutoff_set": True,
     }
     assert resp.json() == expected
-    assert client.get("/api/magnet/config").json() == expected
-    assert "# Backend settings\n" in config_env.read_text()
-    assert "PRIVATE_TOKEN='do not change # this'\n" in config_env.read_text()
+    saved = client.get("/api/magnet/config")
+    assert saved.status_code == 200 and saved.json() == expected
+    assert unrelated in config_env.read_text()
     assert dotenv_values(config_env) == {
         "PRIVATE_TOKEN": "do not change # this",
         "WEBSITE_URL": expected["website_url"],
@@ -134,28 +116,17 @@ def _hold(pages, video):
         release.set()
 
 
-@pytest.fixture
-def new_videos(pages):
+@pytest.mark.parametrize(("failed", "cutoff"), [("v5", "v4"), ("v4", "v3")])
+def test_auto_stops_the_cutoff_before_a_failed_fetch(
+    client, configured, pages, failed, cutoff
+):
     pages[_url("page/1/")] = _page("v6", "v5", "v4", "v3")
     for video in ("v6", "v5", "v4"):
         pages[_url(video)] = _link(video)
-    return pages
-
-
-def test_auto_holds_the_cutoff_behind_a_failed_fetch(client, configured, new_videos):
-    new_videos[_url("v5")] = "<html>No magnet yet</html>"
+    pages[_url(failed)] = "<html>No magnet yet</html>"
     result = wait_for_job(client, _start(client))["result"]
-    assert [item["url"] for item in result["failed"]] == [_url("v5")]
-    assert dotenv_values(configured)["CUTOFF_VIDEO"] == _url("v4")
-
-
-def test_auto_leaves_the_cutoff_alone_when_the_oldest_fetch_failed(
-    client, configured, new_videos
-):
-    new_videos[_url("v4")] = "<html>No magnet yet</html>"
-    result = wait_for_job(client, _start(client))["result"]
-    assert [item["url"] for item in result["failed"]] == [_url("v4")]
-    assert dotenv_values(configured)["CUTOFF_VIDEO"] == _url("v3")
+    assert [item["url"] for item in result["failed"]] == [_url(failed)]
+    assert dotenv_values(configured)["CUTOFF_VIDEO"] == _url(cutoff)
 
 
 def test_auto_cancel_during_scrape_does_not_advance_cutoff(client, configured, pages):

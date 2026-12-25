@@ -26,9 +26,10 @@ SAMPLE_PYPROJECT = """\
 name = "sample"
 version = "0.1.0"
 dependencies = [
-    # web layer
+    # Keep "fastapi>=0.100.0" in this comment.
     "fastapi>=0.100.0",
     "uvicorn>=0.30.0",
+    "forked>=1.0",
     "pinned==1.2.3",
     "compat~=2.0",
     "ranged>=1.0,<2.0",
@@ -42,36 +43,21 @@ extra = ["mineru[core]>=3.4.0"]
 dev = ["pytest>=8.0.0"]
 """
 
-RESOLVED = {
-    "fastapi": "0.115.0",  # lagging -> bump
-    "uvicorn": "0.30.0",  # equal -> leave
-    "pinned": "9.9.9",  # == pin -> leave
-    "compat": "2.5.0",  # ~= -> leave
-    "ranged": "1.9.0",  # multi-clause -> leave
-    "markered": "1.5.0",  # marker -> leave
-    "mineru": "6.14.2",  # extras + lagging, major -> bump
-    "pytest": "8.3.0",  # dev group lagging -> bump
-}
-
-SAMPLE_LOCK = """\
-version = 1
-
-[[package]]
-name = "fastapi"
-version = "0.115.0"
-
-[[package]]
-name = "mineru"
-version = "6.14.2"
-
-[[package]]
-name = "pytest"
-version = "8.3.0"
-
-[[package]]
-name = "uvicorn"
-version = "0.30.0"
-"""
+SAMPLE_LOCK = "version = 1\n" + "".join(
+    f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+    for name, version in (
+        ("fastapi", "0.115.0"),
+        ("mineru", "6.14.2"),
+        ("pytest", "8.3.0"),
+        ("uvicorn", "0.30.0"),
+        ("pinned", "9.9.9"),
+        ("compat", "2.5.0"),
+        ("ranged", "1.9.0"),
+        ("markered", "1.5.0"),
+        ("forked", "1.5"),
+        ("forked", "2.0"),
+    )
+)
 
 PACKAGE_JSON = """\
 {
@@ -119,10 +105,17 @@ def _npm_project(root, package=PACKAGE_JSON):
 
 
 def _completed_scan(client, folder):
-    job_id = client.post("/api/deps/scan", json=folder).json()["job_id"]
-    snapshot = wait_for_job(client, job_id)
+    response = client.post("/api/deps/scan", json={"folder": str(folder)})
+    assert response.status_code == 200, response.text
+    snapshot = wait_for_job(client, response.json()["job_id"])
     assert snapshot["state"] == "done", snapshot
-    return job_id
+    assert snapshot["result"]["root"] == str(folder)
+    return snapshot
+
+
+def _apply(client, scan, **options):
+    payload = {"folder": scan["result"]["root"], "scan_job_id": scan["id"], **options}
+    return client.post("/api/deps/apply", json=payload)
 
 
 # --- Discovery ---
@@ -154,90 +147,50 @@ def test_find_manifests_walks_subfolders_and_skips_heavy_dirs(tmp_path):
     }
 
 
-# --- uv: which floors get bumped ---
-
-
-def test_resolved_versions_drops_forked_packages(tmp_path):
-    lock = tmp_path / "uv.lock"
-    lock.write_text(
-        "version = 1\n"
-        '[[package]]\nname = "foo"\nversion = "1.5"\n'
-        '[[package]]\nname = "foo"\nversion = "2.0"\n'
-        '[[package]]\nname = "bar"\nversion = "3.0"\n',
-        encoding="utf-8",
-    )
-    resolved, err = depsync._resolved_uv_versions(lock)
-    assert err is None and "foo" not in resolved and resolved["bar"] == "3.0"
-
-
-# --- uv: rewrite safety ---
-
-
-def test_apply_uv_bumps_rewrites_versions_and_preserves_the_rest(tmp_path):
-    path = _uv_project(tmp_path) / "pyproject.toml"
-    depsync.apply_uv_bumps(path, depsync.compute_uv_bumps(path, RESOLVED))
+def test_uv_rewrites_only_unambiguous_dependency_floors(tmp_path):
+    build = '[build-system]\nrequires = [\n    "fastapi>=0.100.0",\n]\n\n'
+    path = _uv_project(tmp_path, build + SAMPLE_PYPROJECT) / "pyproject.toml"
+    versions, err = depsync._resolved_uv_versions(tmp_path / "uv.lock")
+    assert err is None and "forked" not in versions
+    bumps = depsync.compute_uv_bumps(path, versions)
+    assert {b.name: b.table for b in bumps} == {
+        "fastapi": "project.dependencies",
+        "mineru": "project.optional-dependencies.extra",
+        "pytest": "dependency-groups.dev",
+    }
+    depsync.apply_uv_bumps(path, bumps)
     expected = (
-        SAMPLE_PYPROJECT.replace("fastapi>=0.100.0", "fastapi>=0.115.0")
+        SAMPLE_PYPROJECT.replace('"fastapi>=0.100.0",', '"fastapi>=0.115.0",')
         .replace("mineru[core]>=3.4.0", "mineru[core]>=6.14.2")
         .replace("pytest>=8.0.0", "pytest>=8.3.0")
     )
-    assert path.read_text(encoding="utf-8") == expected
-
-
-def test_apply_uv_bumps_never_touches_comments_or_unscanned_tables(tmp_path):
-    text = (
-        "[build-system]\n"
-        'requires = [\n    "hatchling>=1.0.0",\n]\n\n'
-        "[project]\n"
-        'name = "x"\nversion = "0.1.0"\n'
-        "dependencies = [\n"
-        '    # keep "hatchling>=1.0.0" in sync with the build backend\n'
-        '    "hatchling>=1.0.0",\n'
-        "]\n"
-    )
-    path = tmp_path / "pyproject.toml"
-    path.write_text(text, encoding="utf-8")
-    bumps = depsync.compute_uv_bumps(path, {"hatchling": "1.25.0"})
-    assert [b.table for b in bumps] == ["project.dependencies"]
-    depsync.apply_uv_bumps(path, bumps)
-    out = path.read_text(encoding="utf-8")
-    assert '    "hatchling>=1.25.0",\n]' in out
-    assert 'requires = [\n    "hatchling>=1.0.0",' in out
-    assert '# keep "hatchling>=1.0.0" in sync' in out
-
-
-# --- package.json: bump rules ---
-
-
-def test_npm_stable_declarations_skip_prereleases():
-    for stable in ("^1.2.3", "^1.2.3+linux-x64"):
-        assert depsync._npm_bump("dependencies", "x", stable, "1.2.4-rc.1") is None
-    bump = depsync._npm_bump("dependencies", "x", "^1.2.3-rc.1", "1.2.4-rc.1")
-    assert bump is not None and bump.new == "^1.2.4-rc.1"
+    assert path.read_text(encoding="utf-8") == build + expected
 
 
 def test_apply_npm_bumps_rewrites_ranges_and_leaves_others(tmp_path):
     package = json.loads(PACKAGE_JSON)
-    package["dependencies"]["already-current"] = "^18.2.0"
-    path = _npm_project(tmp_path, json.dumps(package)) / "package.json"
-    latest = {**LATEST, "already-current": "18.2.0"}
-    bumps = depsync.compute_npm_bumps(path, latest)
-    assert {b.name for b in bumps} == {
-        "react",
-        "tilde-dep",
-        "exact-dep",
-        "floor-dep",
-        "eslint",
-    }
-    depsync.apply_npm_bumps(path, bumps)
     package["dependencies"].update(
         {
-            "react": "^19.1.0",
-            "tilde-dep": "~2.9.0",
-            "exact-dep": "1.4.2",
-            "floor-dep": ">=3.5.0",
+            "current": "^18.2.0",
+            "stable": "^1.2.3",
+            "build": "^1.2.3+linux-x64",
+            "preview": "^1.2.3-rc.1",
         }
     )
+    path = _npm_project(tmp_path, json.dumps(package)) / "package.json"
+    prereleases = dict.fromkeys(("stable", "build", "preview"), "1.2.4-rc.1")
+    latest = {**LATEST, "current": "18.2.0", **prereleases}
+    bumps = depsync.compute_npm_bumps(path, latest)
+    updates = {
+        "react": "^19.1.0",
+        "tilde-dep": "~2.9.0",
+        "exact-dep": "1.4.2",
+        "floor-dep": ">=3.5.0",
+        "preview": "^1.2.4-rc.1",
+    }
+    assert {b.name: b.new for b in bumps} == {**updates, "eslint": "^10.7.0"}
+    depsync.apply_npm_bumps(path, bumps)
+    package["dependencies"].update(updates)
     package["devDependencies"]["eslint"] = "^10.7.0"
     assert json.loads(path.read_bytes()) == package
 
@@ -246,23 +199,16 @@ def test_apply_npm_bumps_rewrites_ranges_and_leaves_others(tmp_path):
 
 
 def _git(repo, *args):
-    return subprocess.run(
-        ["git", "-C", str(repo), *args], capture_output=True, text=True
-    )
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True)
 
 
-def _init_git(repo):
+def _commit_initial_files(repo, *paths):
     _git(repo, "init", "-q")
     _git(repo, "config", "user.email", "t@example.com")
     _git(repo, "config", "user.name", "Test")
     _git(repo, "config", "commit.gpgsign", "false")
-    return repo
-
-
-def _commit_initial_files(repo, *paths):
-    _init_git(repo)
-    _git(repo, "add", *(paths or ("-A",))).check_returncode()
-    _git(repo, "commit", "-qm", "init").check_returncode()
+    _git(repo, "add", *(paths or ("-A",)))
+    _git(repo, "commit", "-qm", "init")
     return repo
 
 
@@ -288,16 +234,16 @@ def test_commit_paths_preserves_staged_target_changes(tmp_path):
     _git(repo, "add", "pyproject.toml")
     worktree = staged + "# unstaged user edit\n"
     path.write_text(worktree, encoding="utf-8")
-    before = _git(repo, "rev-parse", "HEAD").stdout
+    before = _git(repo, "rev-parse", "HEAD")
 
     sha, rels, err = depsync.commit_paths(
         str(repo), depsync.COMMIT_SUBJECT, [repo / "uv.lock", path]
     )
 
     assert sha is None and rels == [] and err and "staged" in err
-    assert _git(repo, "rev-parse", "HEAD").stdout == before
-    assert _git(repo, "show", ":pyproject.toml").stdout == staged
-    assert _git(repo, "show", ":uv.lock").stdout == lock_original
+    assert _git(repo, "rev-parse", "HEAD") == before
+    assert _git(repo, "show", ":pyproject.toml") == staged
+    assert _git(repo, "show", ":uv.lock") == lock_original
     assert path.read_text(encoding="utf-8") == worktree
 
 
@@ -491,21 +437,17 @@ def test_apply_writes_and_commits_only_selected_projects(client, tmp_path, monke
     outside_git = _uv_project(tmp_path / "local")
     _fake_syncs(monkeypatch)
     _fake_locks(monkeypatch)
-    folder = {"folder": str(tmp_path)}
-    scan = _completed_scan(client, folder)
+    scan = _completed_scan(client, tmp_path)
 
-    response = client.post(
-        "/api/deps/apply",
-        json={**folder, "scan_job_id": scan, "project_roots": [str(selected)]},
-    )
+    response = _apply(client, scan, project_roots=[str(selected)])
 
     assert response.status_code == 200, response.text
     body = response.json()
     assert [t["rel"] for t in body["results"]] == ["a/app/pyproject.toml"]
     assert body["written_total"] == 3 and len(body["commits"]) == 1
-    assert "fastapi>=0.115.0" in _git(selected, "show", "HEAD:pyproject.toml").stdout
-    assert _git(other, "rev-list", "--count", "HEAD").stdout.strip() == "1"
-    assert _git(other, "status", "--porcelain").stdout == ""
+    assert "fastapi>=0.115.0" in _git(selected, "show", "HEAD:pyproject.toml")
+    assert _git(other, "rev-list", "--count", "HEAD").strip() == "1"
+    assert _git(other, "status", "--porcelain") == ""
     assert (outside_git / "pyproject.toml").read_text() == SAMPLE_PYPROJECT
     assert (outside_git / "uv.lock").read_text() == SAMPLE_LOCK
 
@@ -515,11 +457,10 @@ def test_invalid_project_selection_never_applies_updates(client, tmp_path, monke
     current = _npm_project(tmp_path / "current", '{"dependencies":{"react":"^19.1.0"}}')
     _fake_syncs(monkeypatch)
     _fake_locks(monkeypatch)
-    folder = {"folder": str(tmp_path)}
-    body = {**folder, "scan_job_id": _completed_scan(client, folder), "commit": False}
+    scan = _completed_scan(client, tmp_path)
 
     for roots in ([], None, [str(app), str(tmp_path / "missing")], [str(current)]):
-        response = client.post("/api/deps/apply", json={**body, "project_roots": roots})
+        response = _apply(client, scan, commit=False, project_roots=roots)
         assert response.status_code in (400, 422), response.text
     assert (app / "package.json").read_text() == PACKAGE_JSON
 
@@ -546,16 +487,12 @@ def test_apply_uses_reviewed_versions_and_rejects_edited_targets(
     monkeypatch.setattr(
         depsync.RuntimeReleases, "python", lambda *_: ([latest_patch], None)
     )
-    folder = {"folder": str(tmp_path)}
-    scan = client.post("/api/deps/scan", json=folder).json()["job_id"]
-    snapshot = wait_for_job(client, scan)
-    assert snapshot["state"] == "done", snapshot
-    assert snapshot["result"]["total_bumps"] == 2
-    apply = {**folder, "scan_job_id": scan, "commit": False}
+    scan = _completed_scan(client, tmp_path)
+    assert scan["result"]["total_bumps"] == 2
 
     latest["x"] = "2.0.0"
     latest_patch = "3.14.9"
-    result = client.post("/api/deps/apply", json=apply).json()
+    result = _apply(client, scan, commit=False).json()
     assert result["written_total"] == 2, result
     assert pnpm.read_text() == package.replace("VERSION", "1.1.0")
     assert pin.read_bytes() == b"3.14.8\r\n"
@@ -566,7 +503,7 @@ def test_apply_uses_reviewed_versions_and_rejects_edited_targets(
     }
     for path, content in edits.items():
         path.write_bytes(content)
-    stale = client.post("/api/deps/apply", json=apply).json()
+    stale = _apply(client, scan, commit=False).json()
     assert stale["written_total"] == 0 and len(stale["results"]) == 2
     assert all("Scan again" in t["error"] for t in stale["results"])
     assert {path: path.read_bytes() for path in edits} == edits
@@ -597,11 +534,8 @@ def test_apply_serializes_projects_sharing_a_pnpm_lock(client, tmp_path, monkeyp
     monkeypatch.setattr(depsync, "run_pnpm_upgrade", lambda *_: (True, "ok"))
     monkeypatch.setattr(depsync, "pnpm_latest", lambda _: ({"react": "19.1.0"}, None))
     monkeypatch.setattr(depsync, "pnpm_lock_refresh", refresh)
-    folder = {"folder": str(tmp_path)}
-    scan = _completed_scan(client, folder)
-    response = client.post(
-        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
-    )
+    scan = _completed_scan(client, tmp_path)
+    response = _apply(client, scan, commit=False)
 
     assert response.status_code == 200
     assert response.json()["written_total"] == 2, response.json()
@@ -624,19 +558,13 @@ def test_runtime_updates_only_choose_compatible_stable_patches(
         lambda *args: (["3.14.10", "3.14.11", "3.14.9", "3.14.12rc1", "3.15.2"], None),
     )
 
-    folder = {"folder": str(project)}
-    started = client.post("/api/deps/scan", json=folder)
-    scan = started.json()["job_id"]
-    snap = wait_for_job(client, scan)
-    assert snap["state"] == "done"
-    assert {t["rel"]: t["bumps"][0]["new"] for t in snap["result"]["targets"]} == {
+    scan = _completed_scan(client, project)
+    assert {t["rel"]: t["bumps"][0]["new"] for t in scan["result"]["targets"]} == {
         ".python-version": "3.14.10",
     }
     assert python.read_text(encoding="utf-8") == "3.14.7\n"
 
-    applied = client.post(
-        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
-    )
+    applied = _apply(client, scan, commit=False)
 
     assert applied.json()["written_total"] == 1
     assert python.read_text(encoding="utf-8") == "3.14.10\n"
@@ -674,24 +602,14 @@ def test_uv_scan_preserves_working_lock_until_confirmed_apply(
     monkeypatch.setattr(depsync, "uv_lock_refresh", relock)
 
     def scan(expected):
-        response = client.post("/api/deps/scan", json={"folder": str(root)})
-        assert response.status_code == 200
-        job_id = response.json()["job_id"]
-        snapshot = wait_for_job(client, job_id)
-        assert snapshot["state"] == "done"
+        snapshot = _completed_scan(client, root)
         assert snapshot["result"]["targets"][0]["error"] is None
         assert snapshot["result"]["total_bumps"] == expected
         assert lock.read_bytes() == original_lock
         assert manifest.read_text(encoding="utf-8") == pyproject
-        return job_id
+        return snapshot
 
-    def apply(job_id):
-        return client.post(
-            "/api/deps/apply",
-            json={"folder": str(root), "commit": False, "scan_job_id": job_id},
-        )
-
-    response = apply(scan(expected=0))
+    response = _apply(client, scan(expected=0), commit=False)
     assert response.status_code == 200
     assert response.json()["results"][0]["error"] is None
     assert response.json()["written_total"] == 0
@@ -699,15 +617,15 @@ def test_uv_scan_preserves_working_lock_until_confirmed_apply(
     assert manifest.read_text(encoding="utf-8") == pyproject
 
     candidate = candidate.replace('version = "0.30.0"', 'version = "0.31.0"')
-    stale_id = scan(expected=1)
+    stale_scan = scan(expected=1)
     new_edit = original_lock + b"# edit after scan\n"
     lock.write_bytes(new_edit)
-    assert apply(stale_id).status_code == 409
+    assert _apply(client, stale_scan, commit=False).status_code == 409
     assert lock.read_bytes() == new_edit
     assert manifest.read_text(encoding="utf-8") == pyproject
     lock.write_bytes(original_lock)
 
-    response = apply(scan(expected=1))
+    response = _apply(client, scan(expected=1), commit=False)
     assert response.status_code == 200
     assert response.json()["written_total"] == 1
     assert manifest.read_text(encoding="utf-8") == updated_manifest
@@ -719,16 +637,13 @@ def test_apply_makes_one_combined_commit(client, tmp_path, monkeypatch):
     repo = _monorepo(tmp_path / "repo")
     _commit_initial_files(repo, "backend/pyproject.toml", "frontend/package.json")
     (repo / "unrelated.txt").write_text("user's staged work")
-    _git(repo, "add", "unrelated.txt").check_returncode()
+    _git(repo, "add", "unrelated.txt")
     updated_requirement = '"fastapi>=0.115.0"'
     _fake_syncs(monkeypatch)
     _fake_locks(monkeypatch, uv_requirement=updated_requirement)
 
-    folder = {"folder": str(repo)}
-    scan = _completed_scan(client, folder)
-    r = client.post(
-        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": True}
-    )
+    scan = _completed_scan(client, repo)
+    r = _apply(client, scan, commit=True)
     assert r.status_code == 200
     body = r.json()
     backend = next(t for t in body["results"] if t["kind"] == "uv")
@@ -743,24 +658,17 @@ def test_apply_makes_one_combined_commit(client, tmp_path, monkeypatch):
     ]
     assert sorted(body["commits"][0]["files"]) == files
     assert (
-        _git(repo, "log", "-1", "--format=%s").stdout.strip()
+        _git(repo, "log", "-1", "--format=%s").strip()
         == "chore(deps): update dependencies"
     )
+    assert updated_requirement in _git(repo, "show", "HEAD:backend/pyproject.toml")
+    assert "# relocked" in _git(repo, "show", "HEAD:backend/uv.lock")
+    assert '"react": "^19.1.0"' in _git(repo, "show", "HEAD:frontend/package.json")
     assert (
-        updated_requirement in _git(repo, "show", "HEAD:backend/pyproject.toml").stdout
+        sorted(_git(repo, "show", "--name-only", "--format=", "HEAD").split()) == files
     )
-    assert "# relocked" in _git(repo, "show", "HEAD:backend/uv.lock").stdout
-    assert (
-        '"react": "^19.1.0"' in _git(repo, "show", "HEAD:frontend/package.json").stdout
-    )
-    assert (
-        sorted(_git(repo, "show", "--name-only", "--format=", "HEAD").stdout.split())
-        == files
-    )
-    assert _git(repo, "rev-list", "--count", "HEAD").stdout.strip() == "2"
-    assert _git(repo, "status", "--porcelain").stdout.splitlines() == [
-        "A  unrelated.txt"
-    ]
+    assert _git(repo, "rev-list", "--count", "HEAD").strip() == "2"
+    assert _git(repo, "status", "--porcelain").splitlines() == ["A  unrelated.txt"]
 
 
 @requires_git
@@ -768,16 +676,13 @@ def test_apply_keeps_successful_repos_when_a_later_commit_fails(
     client, tmp_path, monkeypatch
 ):
     repos = [_init_repo(tmp_path / name) for name in ("a", "b", "c")]
-    heads = [_git(repo, "rev-parse", "HEAD").stdout.strip() for repo in repos]
+    heads = [_git(repo, "rev-parse", "HEAD").strip() for repo in repos]
     _reject_commits(repos[1])
     _fake_syncs(monkeypatch)
     _fake_locks(monkeypatch)
 
-    folder = {"folder": str(tmp_path)}
-    scan = _completed_scan(client, folder)
-    response = client.post(
-        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": True}
-    )
+    scan = _completed_scan(client, tmp_path)
+    response = _apply(client, scan, commit=True)
 
     assert response.status_code == 200
     body = response.json()
@@ -786,16 +691,16 @@ def test_apply_keeps_successful_repos_when_a_later_commit_fails(
     assert len(body["commits"]) == 1
     assert (
         body["commits"][0]["sha"]
-        == _git(repos[0], "rev-parse", "--short", "HEAD").stdout.strip()
+        == _git(repos[0], "rev-parse", "--short", "HEAD").strip()
     )
     assert results["a/pyproject.toml"]["written"] == 3
     assert results["a/pyproject.toml"]["error"] is None
-    assert _git(repos[0], "rev-parse", "HEAD").stdout.strip() != heads[0]
+    assert _git(repos[0], "rev-parse", "HEAD").strip() != heads[0]
     for index, name in enumerate(("b", "c"), start=1):
         assert results[f"{name}/pyproject.toml"]["written"] == 0
         assert "rolled back" in results[f"{name}/pyproject.toml"]["error"]
-        assert _git(repos[index], "rev-parse", "HEAD").stdout.strip() == heads[index]
-    assert all(_git(repo, "status", "--porcelain").stdout == "" for repo in repos)
+        assert _git(repos[index], "rev-parse", "HEAD").strip() == heads[index]
+    assert all(_git(repo, "status", "--porcelain") == "" for repo in repos)
 
 
 # --- GitHub Actions and runtime files ---
@@ -898,28 +803,23 @@ def test_ci_reuses_lookups_and_commits_only_selected_pins(
         _commit_initial_files(repo)
     unrelated = selected / ".github/workflows/ci1.yml"
     unrelated.write_text("jobs: {} # local edit\n")
-    folder = {"folder": str(tmp_path)}
-    scan = _completed_scan(client, folder)
-    targets = wait_for_job(client, scan)["result"]["targets"]
+    scan = _completed_scan(client, tmp_path)
+    targets = scan["result"]["targets"]
     assert not any(t["error"] or t.get("warnings") for t in targets)
-    result = client.post(
-        "/api/deps/apply",
-        json={**folder, "scan_job_id": scan, "project_roots": [str(selected)]},
-    ).json()
+    result = _apply(client, scan, project_roots=[str(selected)]).json()
     assert len(release_requests) == len(set(release_requests))
     assert result["written_total"] == 2 and len(result["commits"]) == 1
-    assert _git(selected, "show", "HEAD:frontend/.bun-version").stdout == "1.4.5\n"
-    committed = _git(selected, "show", "HEAD:.github/workflows/ci[1].yml").stdout
+    assert _git(selected, "show", "HEAD:frontend/.bun-version") == "1.4.5\n"
+    committed = _git(selected, "show", "HEAD:.github/workflows/ci[1].yml")
     assert (
         "setup-bun@v2" in committed
         and "bun-version-file: frontend/.bun-version" in committed
     )
     assert (
-        _git(selected, "status", "--porcelain").stdout.strip()
-        == "M .github/workflows/ci1.yml"
+        _git(selected, "status", "--porcelain").strip() == "M .github/workflows/ci1.yml"
     )
-    assert _git(other, "rev-list", "--count", "HEAD").stdout.strip() == "1"
-    assert _git(other, "status", "--porcelain").stdout == ""
+    assert _git(other, "rev-list", "--count", "HEAD").strip() == "1"
+    assert _git(other, "status", "--porcelain") == ""
 
 
 def test_edited_workflow_rejects_the_reviewed_update(tmp_path, release_requests):
@@ -984,11 +884,8 @@ def test_ci_recognizes_a_python_series_without_pinning_a_patch(
         "      - uses: actions/setup-python@v2\n"
         "        with: {python-version-file: missing/.python-version}\n",
     )
-    folder = {"folder": str(tmp_path)}
-    scan = _completed_scan(client, folder)
-    [workflow] = wait_for_job(client, scan)["result"]["targets"]
+    scan = _completed_scan(client, tmp_path)
+    [workflow] = scan["result"]["targets"]
     assert len(workflow["warnings"]) == 1 and "steps[1]" in workflow["warnings"][0]
-    result = client.post(
-        "/api/deps/apply", json={**folder, "scan_job_id": scan, "commit": False}
-    ).json()
+    result = _apply(client, scan, commit=False).json()
     assert result["written_total"] == 1 and pin.read_text() == "3.14\n"

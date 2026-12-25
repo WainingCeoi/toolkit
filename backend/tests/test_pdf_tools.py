@@ -11,29 +11,13 @@ from types import SimpleNamespace
 import requests
 from PIL import Image
 
-from toolkit_engine.webpdf import (
-    BrowserSession,
-    parse_page,
-    scrape_images_from_source,
-)
+from toolkit_engine.webpdf import BrowserSession
 
 
 def _png_bytes(color):
     buf = BytesIO()
     Image.new("RGB", (4, 4), color).save(buf, format="PNG")
     return buf.getvalue()
-
-
-# --- Web Images to PDF — engine ---
-
-
-def test_page_title_cannot_escape_the_output_directory():
-    page = parse_page("<title>next/chapter</title>")
-    name, _, _ = scrape_images_from_source(page, "https://reader.test")
-    assert name == "next_chapter.pdf"
-
-
-# --- Web Images to PDF — router ---
 
 
 def pdf_page_colors(client, artifact_id):
@@ -57,7 +41,7 @@ with pymupdf.open(stream=sys.stdin.buffer.read(), filetype="pdf") as document:
     return json.loads(result.stdout)
 
 
-def test_webpdf_capture_resolves_images_against_the_current_page(
+def test_capture_uses_the_current_pages_images_and_safe_filename(
     client, app_state, monkeypatch
 ):
     first, next_chapter = "https://reader.test/first/", "https://reader.test/next/"
@@ -73,13 +57,15 @@ def test_webpdf_capture_resolves_images_against_the_current_page(
     monkeypatch.setattr(requests.Session, "get", get_image)
     browser = BrowserSession()
     browser.url = first
-    driver = SimpleNamespace(
-        current_url=next_chapter,
-        page_source='<img class="bi" src="page.png">',
-        quit=lambda: None,
-    )
+    driver = SimpleNamespace(current_url=first, page_source="", quit=lambda: None)
     monkeypatch.setattr(browser, "_driver", driver)
     app_state.browser = browser
+    # An empty page leaves the session open for a retry after navigation.
+    assert client.post("/api/webpdf/capture").status_code == 400
+    driver.current_url = next_chapter
+    driver.page_source = '<title>next/chapter</title><img class="bi" src="page.png">'
     response = client.post("/api/webpdf/capture")
     assert response.status_code == 200
-    assert pdf_page_colors(client, response.json()["artifact_id"]) == [2]
+    capture = response.json()
+    assert capture["name"] == "next_chapter.pdf"
+    assert pdf_page_colors(client, capture["artifact_id"]) == [2]

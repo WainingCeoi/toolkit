@@ -1,72 +1,47 @@
-"""Remux Processor: engine command-builder units + router validation tests."""
-
-from __future__ import annotations
+"""Remux jobs run through the API with only the FFmpeg process replaced."""
 
 import threading
 from contextlib import nullcontext
 from pathlib import Path
 
+import pytest
 from helpers import wait_for_job
 
 from toolkit_engine import remux
 
 
-def start_payload(**overrides):
-    payload = {
-        "selected": ["/abs/a.mkv"],
-        "include_video": True,
-        "video_index": 0,
-        "multi_audio": False,
-        "audio_value": "0",
-        "include_subtitle": True,
-        "subtitle_index": 0,
-        "sub_lang": "chi",
-        "use_external_sub": False,
-        "external_sub_map": {},
-        "out_folder": "/abs/out",
-        "max_workers": 2,
-    }
-    payload.update(overrides)
-    return payload
-
-
-def test_build_ffmpeg_cmd_copies_and_tags_subtitle():
-    cmd = remux.build_ffmpeg_cmd(
-        "in.mkv",
-        None,
-        "out.mkv",
-        {"video": 1, "audio": [2], "subtitle": 3},
-        "chi",
-    )
-    assert [cmd[i + 1] for i, flag in enumerate(cmd) if flag == "-map"] == [
-        "0:v:1",
-        "0:a:2",
-        "0:s:3",
-    ]
-    assert "copy" in cmd
-    joined = " ".join(cmd)
-    assert "title=in" in joined
-    assert "language=chi" in joined
-
-
-def test_start_rejects_output_overwriting_input(client, tmp_path, monkeypatch):
+@pytest.fixture
+def start_remux(client, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
-    # If validation regresses, the job still only calls an external test double.
-    monkeypatch.setattr(remux, "FfmpegProgress", lambda _cmd: None)
+
+    def start(videos, output, ffmpeg, **options):
+        monkeypatch.setattr(remux, "FfmpegProgress", ffmpeg)
+        return client.post(
+            "/api/remux/start",
+            json={
+                "selected": [str(path) for path in videos],
+                "out_folder": str(output),
+                **options,
+            },
+        )
+
+    return start
+
+
+def test_start_rejects_output_overwriting_input(start_remux, tmp_path):
     video = tmp_path / "A.mkv"
     video.write_bytes(b"original video")
-    resp = client.post(
-        "/api/remux/start",
-        json=start_payload(selected=[str(video)], out_folder=str(tmp_path)),
-    )
+    resp = start_remux([video], tmp_path, lambda cmd: None)
     assert resp.status_code == 400
     assert video.read_bytes() == b"original video"
 
 
-def test_start_runs_batch_and_reports_results(client, tmp_path, monkeypatch):
-    monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
+def test_batch_copies_selected_tracks_and_reports_each_result(
+    start_remux, tmp_path, client
+):
+    commands = {}
 
-    class FakeFfmpegProgress:
+    class FakeFfmpeg:
         def __init__(self, cmd):
             self.cmd = cmd
             self.process = nullcontext()
@@ -74,21 +49,17 @@ def test_start_runs_batch_and_reports_results(client, tmp_path, monkeypatch):
         def run_command_with_progress(self):
             yield 0
             source = Path(self.cmd[self.cmd.index("-i") + 1])
+            commands[source.name] = self.cmd
             if source.name == "bad.mkv":
                 raise RuntimeError("boom")
             Path(self.cmd[-2]).write_bytes(b"remuxed " + source.read_bytes())
             yield 100
 
-    monkeypatch.setattr(remux, "FfmpegProgress", FakeFfmpegProgress)
-    (tmp_path / "good.mkv").write_bytes(b"source video")
-    (tmp_path / "bad.mkv").touch()
-    out_dir = tmp_path / "out"
-    resp = client.post(
-        "/api/remux/start",
-        json=start_payload(
-            selected=[str(tmp_path / "good.mkv"), str(tmp_path / "bad.mkv")],
-            out_folder=str(out_dir),
-        ),
+    good, bad, out = tmp_path / "good.mkv", tmp_path / "bad.mkv", tmp_path / "out"
+    good.write_bytes(b"source video")
+    bad.touch()
+    resp = start_remux(
+        [good, bad], out, FakeFfmpeg, video_index=1, audio_value="2", subtitle_index=3
     )
     assert resp.status_code == 200
     snap = wait_for_job(client, resp.json()["job_id"])
@@ -96,63 +67,53 @@ def test_start_runs_batch_and_reports_results(client, tmp_path, monkeypatch):
     assert snap["result"]["total"] == 2
     assert snap["result"]["successful"] == 1
     assert snap["result"]["failed"] == [{"title": "bad.mkv", "error": "boom"}]
-    assert snap["result"]["out_folder"] == str(out_dir)
+    assert snap["result"]["out_folder"] == str(out)
     states = {item["name"]: item["state"] for item in snap["items"]}
     assert states == {"good.mkv": "done", "bad.mkv": "failed"}
-    assert (out_dir / "good.mkv").read_bytes() == b"remuxed source video"
+    assert (out / "good.mkv").read_bytes() == b"remuxed source video"
+    cmd = commands["good.mkv"]
+    assert [cmd[i + 1] for i, flag in enumerate(cmd) if flag == "-map"] == [
+        "0:v:1",
+        "0:a:2",
+        "0:s:3",
+    ]
+    assert {"copy", "title=good", "language=chi"} <= set(cmd)
 
 
-def test_start_cancel_reports_killed_tasks_as_cancelled(
-    client, app_state, tmp_path, monkeypatch
-):
-    monkeypatch.setattr("shutil.which", lambda cmd: "/opt/fake/ffmpeg")
-
+def test_start_cancel_reports_killed_tasks_as_cancelled(start_remux, client, tmp_path):
     started = threading.Event()
     quit_called = threading.Event()
 
-    class FakeFfmpeg:
+    class BlockingFfmpeg:
+        def __init__(self, cmd):
+            self.output = Path(cmd[-2])
+            self.process = nullcontext()
+
+        def run_command_with_progress(self):
+            yield 0
+            self.output.write_bytes(b"half a file")
+            started.set()
+            quit_called.wait(3.0)
+            # The progress library loses its process handle on quit().
+            raise AttributeError("'NoneType' object has no attribute 'poll'")
+
         def quit(self):
             quit_called.set()
 
-    def fake_run_remux_task(task, progress_state, lock, ff_registry):
-        title = Path(task["input_video"]).name
-        Path(task["output_video"]).write_bytes(b"half a file")
-        with lock:
-            ff_registry[task["task_id"]] = FakeFfmpeg()
-        started.set()
-        quit_called.wait(3.0)
-        with lock:
-            ff_registry.pop(task["task_id"], None)
-        # What ffmpeg_progress_yield raises once quit() has nulled its handle.
-        return {
-            "task_id": task["task_id"],
-            "title": title,
-            "success": False,
-            "error": "'NoneType' object has no attribute 'poll'",
-        }
-
-    monkeypatch.setattr(remux, "run_remux_task", fake_run_remux_task)
-
-    for name in ("a.mkv", "b.mkv"):
-        (tmp_path / name).write_bytes(b"")  # start only accepts real local files
-    out_dir = tmp_path / "out"
-    resp = client.post(
-        "/api/remux/start",
-        json=start_payload(
-            selected=[str(tmp_path / "a.mkv"), str(tmp_path / "b.mkv")],
-            out_folder=str(out_dir),
-            max_workers=1,
-        ),
-    )
+    videos = [tmp_path / "a.mkv", tmp_path / "b.mkv"]
+    for video in videos:
+        video.touch()
+    out = tmp_path / "out"
+    resp = start_remux(videos, out, BlockingFfmpeg, max_workers=1)
     assert resp.status_code == 200
     job_id = resp.json()["job_id"]
     assert started.wait(3.0)
-    assert app_state.jobs.cancel(job_id)
+    client.post(f"/api/jobs/{job_id}/cancel").raise_for_status()
 
     snap = wait_for_job(client, job_id)
+    assert quit_called.is_set()
     assert snap["state"] == "cancelled"
     assert snap["result"]["failed"] == []
     assert snap["result"]["total"] == 0
-    # The killed task and the one that never started both fall back to pending.
     assert [item["state"] for item in snap["items"]] == ["pending", "pending"]
-    assert not (out_dir / "a.mkv").exists()
+    assert not any(out.iterdir())
