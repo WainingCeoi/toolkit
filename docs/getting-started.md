@@ -17,7 +17,8 @@ make dev
 ```
 
 The first start installs dependencies from the lockfiles and creates
-`backend/.env` from the example if needed. Later starts reuse installed
+`backend/.env` from the [example](../backend/.env.example) if needed.
+Later starts reuse installed
 dependencies when they match the lockfiles. The FastAPI backend and Bun
 frontend reload on source changes. If an existing dependency tree links to
 another package manager's store, the launcher backs up the directory and
@@ -25,8 +26,14 @@ prints its location before installing with Bun.
 
 Open the frontend address printed in Terminal, normally
 [http://127.0.0.1:5173](http://127.0.0.1:5173). The backend normally listens on
-port 8000. Keep Terminal open while using the app and press **Ctrl-C** to stop
-both services.
+port 8000. To change the ports, run `make dev PORT=9000 FRONTEND_PORT=5174`.
+Keep Terminal open while using the app and press **Ctrl-C** to stop both
+services. Stopping Toolkit ends running jobs. They do not resume on restart.
+
+Only [automatic magnet scraping](tools.md#magnet-scraper) uses `backend/.env`.
+You can set both URLs in the app.
+Saved subscriptions, BitComet connections and the pairing ID live in
+`backend/data/`. Keep this directory private because it can contain credentials.
 
 After preparing the checkout, run `make test` to run both test suites in
 parallel, followed by the remaining checks and the frontend build. See

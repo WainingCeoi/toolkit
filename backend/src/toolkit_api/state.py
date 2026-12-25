@@ -7,13 +7,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from subgen import config
 from subgen.db import Store
 
 from .artifacts import ArtifactStore
 from .devices import Device, DeviceBook
 from .jobs import JobRegistry
 from .purgescans import PurgeScans
+
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
 
 
 @dataclass
@@ -36,11 +37,6 @@ class AppState:
     purge_scans: PurgeScans = field(default_factory=PurgeScans)
 
 
-def data_dir() -> Path:
-    """The one data directory; derived from DB_PATH so SUB_DB_PATH moves it all."""
-    return Path(config.DB_PATH).parent
-
-
 def build_torrent_manager(device: Device | None = None):
     """Build a lazy client for a BitComet; None when its config cannot be read."""
     from toolkit_api.torrents import DEFAULT_SAVE_DIR, TorrentManager
@@ -51,7 +47,7 @@ def build_torrent_manager(device: Device | None = None):
     )
 
     # Persisted so BitComet sees one paired device across restarts, not one per boot.
-    device_id_file = data_dir() / "bitcomet-device-id"
+    device_id_file = DATA_DIR / "bitcomet-device-id"
 
     if device is None or device.is_local:
         try:
@@ -88,9 +84,9 @@ def use_device(state: AppState, device: Device) -> None:
 
 def build_state() -> AppState:
     # One database per tool; torrents.db also holds the device book.
-    devices = DeviceBook(data_dir() / "torrents.db")
+    devices = DeviceBook(DATA_DIR / "torrents.db")
     return AppState(
-        store=Store(config.DB_PATH),
+        store=Store(DATA_DIR / "sub.db"),
         jobs=JobRegistry(),
         artifacts=ArtifactStore(),
         devices=devices,

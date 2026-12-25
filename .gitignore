@@ -4,7 +4,6 @@
 .env.*.local
 .claude/
 .local-docs/
-/backend/.port
 
 # SQLite databases and BitComet pairing data
 /backend/data/

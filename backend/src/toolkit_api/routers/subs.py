@@ -1,23 +1,20 @@
-"""Optimized-IP Subscription: /api/subs management + the public /sub route."""
+"""Optimized-IP Subscription: /api/subs management + local /sub links."""
 
 from __future__ import annotations
 
-import io
 import json
 from datetime import UTC, datetime
-from urllib.parse import quote
 
-import segno
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
 
-from subgen import config, core, netutil
+from subgen import core, netutil
 
 from ..deps import StoreDep
 
 router = APIRouter(prefix="/subs", tags=["subscription"])
-public_router = APIRouter(tags=["subscription"])
+client_router = APIRouter(tags=["subscription"])
 
 
 # --- schemas ---
@@ -52,27 +49,22 @@ class HistoryItemOut(BaseModel):
     created_at: str
 
 
-# --- urls ---
-def _sub_base_url(request: Request) -> str:
-    host = config.PUBLIC_HOST or netutil.get_local_hostname()
-    if not host:
-        ips = netutil.get_lan_ips()
-        host = ips[0] if ips else "localhost"
-    port = request.url.port or (443 if request.url.scheme == "https" else 80)
-    return f"{request.url.scheme}://{host}:{port}"
-
-
-def _build_urls(sub_id: str, request: Request) -> dict:
-    base = f"{_sub_base_url(request)}/sub/{sub_id}"
-    token = quote(config.ACCESS_TOKEN, safe="")
-    tok = f"&token={token}" if token else ""
-    tok_only = f"?token={token}" if token else ""
+def _build_urls(sub_id: str, request: Request) -> dict[str, str]:
+    # Use the actual API listener, even when the browser connects through Bun.
+    _, port = request.scope["server"]
+    base = f"http://127.0.0.1:{port}/sub/{sub_id}"
     return {
-        "auto": f"{base}{tok_only}",
-        "raw (Shadowrocket / V2rayN)": f"{base}?target=raw{tok}",
-        "clash": f"{base}?target=clash{tok}",
-        "surge": f"{base}?target=surge{tok}",
+        "auto": base,
+        "raw (Shadowrocket / V2rayN)": f"{base}?target=raw",
+        "clash": f"{base}?target=clash",
+        "surge": f"{base}?target=surge",
     }
+
+
+def _render(sub_id: str, request: Request, nodes: list[dict], target: str):
+    # Surge uses this link for updates in both downloads and live subscriptions.
+    url = _build_urls(sub_id, request)["surge"] if target == "surge" else ""
+    return core.render_subscription(target, nodes, url)
 
 
 def _counts_from_payload(payload: dict) -> CountsOut:
@@ -85,12 +77,6 @@ def _counts_from_payload(payload: dict) -> CountsOut:
     )
 
 
-def _qr_png(text: str) -> bytes:
-    buf = io.BytesIO()
-    segno.make(text, error="m").save(buf, kind="png", scale=4)
-    return buf.getvalue()
-
-
 # --- /api/subs/... ---
 @router.post("/generate", response_model=SubscriptionOut)
 def generate(req: GenerateIn, request: Request, store: StoreDep) -> SubscriptionOut:
@@ -99,8 +85,8 @@ def generate(req: GenerateIn, request: Request, store: StoreDep) -> Subscription
     Supply one vmess, vless, or trojan link per line, or a base64 subscription.
     Separate host[:port][#remark] entries in preferred_ips with newlines,
     commas, or semicolons. keep_original_host preserves the original Host and
-    SNI when replacing servers. Returns sub_id, a preview, and client URLs
-    that may include the access token. Equivalent inputs reuse the saved ID.
+    SNI when replacing servers. Returns sub_id, a preview, and local client
+    URLs. Equivalent inputs reuse the saved ID.
     """
     try:
         parsed_nodes = core.parse_node_links(req.node_links)
@@ -189,8 +175,7 @@ def load_subscription(
 ) -> SubscriptionOut:
     """Read a saved subscription's node preview and client URLs.
 
-    Use the returned URLs to subscribe in a client. They include the access
-    token when one is configured.
+    Use the returned URLs to subscribe in a client on this Mac.
     """
     record = store.get_subscription(sub_id)
     if not record:
@@ -234,12 +219,8 @@ def render_subscription(
             status_code=404, detail="That subscription no longer exists."
         )
     nodes = record["payload"].get("nodes", [])
-    # Surge embeds this URL as #!MANAGED-CONFIG; raw/clash ignore it.
-    request_url = _build_urls(sub_id, request)["surge"] if target == "surge" else ""
     try:
-        body, content_type, filename = core.render_subscription(
-            target, nodes, request_url
-        )
+        body, content_type, filename = _render(sub_id, request, nodes, target)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return Response(
@@ -249,50 +230,26 @@ def render_subscription(
     )
 
 
-@router.get("/{sub_id}/qr.png")
-def subscription_qr(sub_id: str, request: Request) -> Response:
-    """Download a QR code for the raw subscription URL.
-
-    The PNG encodes the access token when configured. Use GET /subs/{sub_id}
-    to check that the subscription exists.
-    """
-    raw_url = _build_urls(sub_id, request)["raw (Shadowrocket / V2rayN)"]
-    return Response(content=_qr_png(raw_url), media_type="image/png")
-
-
-# --- public /sub/... ---
-_CORS = {"Access-Control-Allow-Origin": "*"}
-
-
-@public_router.get("/sub/{sub_id}")
+@client_router.get("/sub/{sub_id}")
 def serve_subscription(sub_id: str, request: Request, store: StoreDep) -> Response:
     """Serve a saved subscription to a proxy client.
 
     The client user agent selects the format unless target specifies one.
-    Supply token when configured and set download=1 for an attachment.
+    Set download=1 for an attachment.
     """
-    # The token gate must run before the id lookup.
-    token = config.ACCESS_TOKEN
-    if token and request.query_params.get("token", "") != token:
-        return PlainTextResponse(
-            "Forbidden: invalid token", status_code=403, headers=dict(_CORS)
-        )
     record = store.get_subscription(sub_id)
     if not record:
-        return PlainTextResponse("not found", status_code=404, headers=dict(_CORS))
+        return PlainTextResponse("not found", status_code=404)
     nodes = record["payload"].get("nodes", [])
     target = core.detect_target(
         request.headers.get("User-Agent", ""),
         request.query_params.get("target", ""),
     )
-    request_url = str(request.url)
     try:
-        body, content_type, filename = core.render_subscription(
-            target, nodes, request_url
-        )
+        body, content_type, filename = _render(sub_id, request, nodes, target)
     except ValueError as exc:
-        return PlainTextResponse(str(exc), status_code=400, headers=dict(_CORS))
-    headers = dict(_CORS)
+        return PlainTextResponse(str(exc), status_code=400)
+    headers = {}
     if request.query_params.get("download", "") == "1":
         headers["Content-Disposition"] = f'attachment; filename="{filename}"'
     return Response(content=body, media_type=content_type, headers=headers)

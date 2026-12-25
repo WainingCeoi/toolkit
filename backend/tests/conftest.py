@@ -35,9 +35,10 @@ def pytest_configure(config):
     for setting in tuple(os.environ):
         if setting.startswith("GIT_") or setting.lower().endswith("_proxy"):
             environment.delenv(setting)
-    environment.setenv("PYTHON_DOTENV_DISABLED", "1")
-    environment.setenv("APP_STATIC_DIR", str(root / "dist"))
-    environment.setenv("SUB_DB_PATH", str(root / "sub.db"))
+    environment.delenv("WEBSITE_URL", raising=False)
+    environment.delenv("CUTOFF_VIDEO", raising=False)
+    environment.setattr("toolkit_engine.magnet.ENV_PATH", root / ".env")
+    environment.setattr("toolkit_api.state.DATA_DIR", root / "data")
     environment.setenv("GIT_CONFIG_NOSYSTEM", "1")
     # Fixtures can live under this checkout when TMPDIR is set by make test.
     base_temp = config.getoption("basetemp")
@@ -62,7 +63,7 @@ def torrent_client(client, app_state, fake, tmp_path, monkeypatch):
     from toolkit_engine import bitcomet
 
     # Keep pairing data and the default download folder inside this test.
-    monkeypatch.setenv("SUB_DB_PATH", str(tmp_path / "sub.db"))
+    monkeypatch.setattr("toolkit_api.state.DATA_DIR", tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
     credentials = bitcomet.Credentials(
         fake.username, fake.password, urlsplit(fake.url).port
@@ -98,5 +99,7 @@ def client(app_state):
     from toolkit_api.main import create_app
 
     app = create_app(state=app_state)
-    with TestClient(app) as test_client:
+    with TestClient(
+        app, base_url="http://127.0.0.1:9123", client=("127.0.0.1", 50000)
+    ) as test_client:
         yield test_client

@@ -61,20 +61,20 @@ def cli_server(app_state):
                 assert thread.is_alive(), "Uvicorn stopped before startup"
                 assert time.monotonic() < deadline, "Uvicorn did not start"
                 time.sleep(0.01)
-            yield f"http://127.0.0.1:{port}", job_starts
+            yield port, job_starts
         finally:
             server.should_exit = True
             thread.join(timeout=5)
             assert not thread.is_alive(), "Uvicorn did not shut down"
 
 
-def call_toolkit(monkeypatch, api_url, *args):
-    monkeypatch.setattr(sys, "argv", ["toolkit", "--api-url", api_url, "call", *args])
+def call_toolkit(monkeypatch, port, *args):
+    monkeypatch.setattr(sys, "argv", ["toolkit", "--port", str(port), "call", *args])
     return main()
 
 
 def test_gather_requires_confirmation(cli_server, tmp_path, monkeypatch, capsys):
-    api_url, job_starts = cli_server
+    port, job_starts = cli_server
     source, target = tmp_path / "source", tmp_path / "target"
     source.mkdir()
     original = source / "movie.mkv"
@@ -84,14 +84,14 @@ def test_gather_requires_confirmation(cli_server, tmp_path, monkeypatch, capsys)
     )
     args = ("POST", "/gather/start", "--json", payload)
 
-    exit_code = call_toolkit(monkeypatch, api_url, *args)
+    exit_code = call_toolkit(monkeypatch, port, *args)
     assert job_starts == []
     assert exit_code == 2
     assert original.read_bytes() == b"original video"
     assert not target.exists()
     capsys.readouterr()
 
-    assert call_toolkit(monkeypatch, api_url, *args, "--yes", "--wait") == 0
+    assert call_toolkit(monkeypatch, port, *args, "--yes", "--wait") == 0
     snapshot = json.loads(capsys.readouterr().out)
     assert job_starts == ["/api/gather/start"]
     assert snapshot["state"] == "done"
@@ -104,7 +104,7 @@ def test_gather_requires_confirmation(cli_server, tmp_path, monkeypatch, capsys)
 def test_upload_wait_download_saves_job_artifact(
     cli_server, tmp_path, monkeypatch, capsys
 ):
-    api_url, job_starts = cli_server
+    port, job_starts = cli_server
     source = tmp_path / "notes.pdf"
     source.write_bytes(b"%PDF-1.4\nQuarterly notes\n")
     output = tmp_path / "notes.zip"
@@ -122,7 +122,7 @@ def test_upload_wait_download_saves_job_artifact(
 
     exit_code = call_toolkit(
         monkeypatch,
-        api_url,
+        port,
         "POST",
         "/doc-to-markdown",
         "--file",
@@ -140,6 +140,7 @@ def test_upload_wait_download_saves_job_artifact(
     download = snapshot.pop("download")
     assert download["bytes"] == output.stat().st_size
 
+    api_url = f"http://127.0.0.1:{port}"
     with requests.get(f"{api_url}/api/jobs/{snapshot['id']}", timeout=5) as response:
         response.raise_for_status()
         assert snapshot == response.json()

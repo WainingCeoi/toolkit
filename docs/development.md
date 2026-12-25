@@ -13,9 +13,9 @@ Run these commands from the project root after installing the
 | `make test` | Run both test suites in parallel, then run code checks and the frontend build. |
 
 Use `make dev PORT=9000 FRONTEND_PORT=5174` to change either port. Both services
-bind to loopback. If a requested port is occupied, choose another port or stop
-the process using it. Bun's API proxy and the backend's development CORS origins
-follow these settings.
+listen on `127.0.0.1`. Bun proxies the UI's API calls to the selected backend
+port. If a requested port is occupied, choose another port or stop the process
+using it. The two ports must differ.
 
 After changing dependencies in `backend/pyproject.toml`, run
 `uv lock --project backend` and commit the updated lockfile with the manifest.
@@ -24,10 +24,9 @@ Both `make dev` and `make init` check the lockfile before preparing dependencies
 With the API running, preview a frontend build locally by running
 `bun run build` and then `bun run preview` from `frontend/`.
 After type checking, the build clears `frontend/dist/` and emits separate
-JavaScript files for the tools. Deploy the whole directory so each tool can
-load when you open it.
-Set `API_PORT` on the preview command if the API uses a port other than 8000.
-Use `bun run preview --port 5174` to preview alongside `make dev`.
+JavaScript files that load as you open each tool.
+To preview alongside `make dev PORT=9000 FRONTEND_PORT=5174`, use
+`bun run preview --port 5175 --api-port 9000`.
 
 `make dev`, `make init`, and the frontend checks in `make test` accept the Bun
 range in [frontend/package.json](../frontend/package.json) (`engines.bun`).

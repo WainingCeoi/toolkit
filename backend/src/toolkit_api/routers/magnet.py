@@ -69,7 +69,7 @@ class DedupeOut(BaseModel):
 def _read_config() -> MagnetConfigOut:
     """Read fresh values, with explicit empty file values overriding shell defaults."""
     try:
-        cfg = dotenv_values(magnet.ENV_PATH)
+        cfg = dotenv_values(magnet.ENV_PATH, interpolate=False)
     except OSError as exc:
         raise HTTPException(
             status_code=500, detail="Could not read magnet settings from backend/.env."

@@ -5,9 +5,9 @@ terminal, run `source backend/.venv/bin/activate` from the same directory to
 use `toolkit`. The CLI reads the running backend's OpenAPI description. To
 point an AI agent at Toolkit, tell it to run `backend/.venv/bin/toolkit --help`.
 
-The default backend is `http://127.0.0.1:8000`. Set `TOOLKIT_API_URL` to
-change it, or override either setting for one command with
-`toolkit --api-url http://127.0.0.1:9000 api`.
+The CLI connects to `127.0.0.1` on port 8000 by default. If you started
+Toolkit with `make dev PORT=9000`, use `toolkit --port 9000 api`. Pass the
+API port to each command, including `job wait`.
 
 | Command | Use |
 | --- | --- |
@@ -47,8 +47,8 @@ If the final snapshot contains `result.artifact_id`, substitute that value in
 Non-JSON responses require `-o FILE`. The parent directory must exist. Add
 `--force` to replace an existing file.
 
-Folder paths sent in request bodies refer to the backend's machine. The CLI
-reads `--file` and `--json @file` and writes `-o` on the machine running the CLI.
+Use absolute paths for folders in request bodies. The CLI resolves relative
+paths for `--file`, `--json @file` and `-o` from the current directory.
 
 ## Operations requiring `--yes`
 

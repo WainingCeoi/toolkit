@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import os
 import sys
 from contextlib import ExitStack
 from pathlib import Path
@@ -26,9 +25,9 @@ Inspect the effect of a guarded operation with api before passing --yes.
 Convert a Word document and download the ZIP containing its Markdown
   toolkit call POST /doc-to-markdown --file files=notes.docx --wait -o notes.zip
 
-Folder paths in request bodies refer to the backend's machine. Paths for --file,
---json @file, and -o refer to the machine running the CLI. A failed or cancelled
-job does not undo completed writes."""
+Use --port 9000 if you started Toolkit with make dev PORT=9000.
+All paths refer to files on this Mac. A failed or cancelled job does not undo
+completed writes."""
 
 
 def key_value(raw):
@@ -44,12 +43,19 @@ class _ParserOptions(TypedDict):
     allow_abbrev: bool
 
 
+def local_port(raw: str) -> int:
+    if not raw.isascii() or not raw.isdecimal() or not 1 <= int(raw) <= 65535:
+        raise argparse.ArgumentTypeError("expected a port from 1 to 65535")
+    return int(raw)
+
+
 def parser():
     address = argparse.ArgumentParser(add_help=False, color=False)
     address.add_argument(
-        "--api-url",
+        "--port",
+        type=local_port,
         default=argparse.SUPPRESS,
-        help="backend URL (default: TOOLKIT_API_URL or http://127.0.0.1:8000)",
+        help="local API port (default: 8000)",
     )
     common = _ParserOptions(parents=[address], color=False, allow_abbrev=False)
     root = argparse.ArgumentParser(
@@ -160,12 +166,7 @@ def print_job(snapshot):
 
 def main():
     args = parser().parse_args()
-    url = (
-        getattr(args, "api_url", None)
-        or os.getenv("TOOLKIT_API_URL")
-        or "http://127.0.0.1:8000"
-    )
-    client = Client(url)
+    client = Client(getattr(args, "port", 8000))
     try:
         if args.command == "job":
             return print_job(client.wait(args.job_id, timeout=args.timeout))
@@ -187,3 +188,5 @@ def main():
     except CliError as exc:
         print(exc, file=sys.stderr)
         return exc.code
+    finally:
+        client.session.close()

@@ -311,7 +311,6 @@ export const api = {
   subsHistory: () => request<SubsHistoryItem[]>('/subs/history'),
   subsGet: (id: string) => request<Subscription>(`/subs/${id}`),
   subsDelete: (id: string) => request<null>(`/subs/${id}`, { method: 'DELETE' }),
-  subsQrUrl: (id: string) => `${BASE}/subs/${id}/qr.png`,
   subsDownload: (id: string, target: string) =>
     requestBlob(`/subs/${id}/render?target=${target}`, `subscription-${target}`),
 

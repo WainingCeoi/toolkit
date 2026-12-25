@@ -159,10 +159,8 @@ def prepare_backend(work, env, log, workers, args):
     env.update(
         PYTHONPATH=str(source / "src"),
         PYTHONDONTWRITEBYTECODE="1",
-        PYTHON_DOTENV_DISABLED="1",
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
         CHECK_REPORTS=str(log.parent),
-        SUB_DB_PATH=str(source / "data" / "sub.db"),
         RUFF_CACHE_DIR=str(work / "cache" / "ruff"),
     )
     test = [

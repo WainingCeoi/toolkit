@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { copyText } from '../clipboard'
 import { useI18n } from '../i18n'
 
 type CopyStatus = 'idle' | 'copied' | 'failed'
@@ -10,7 +9,7 @@ export default function CodeBox({ text }: { text: string }) {
 
   async function copy() {
     try {
-      await copyText(text)
+      await navigator.clipboard.writeText(text)
       setStatus('copied')
     } catch {
       setStatus('failed')

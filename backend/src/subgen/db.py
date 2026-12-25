@@ -21,48 +21,23 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 
 
 class Store:
-    """SQLite store, one connection per call; ``:memory:`` is a shared-cache DB."""
+    """SQLite store with one connection per call."""
 
-    def __init__(self, path) -> None:
-        self.path = str(path)
-        self._keepalive: sqlite3.Connection | None = None
-        if self.path == ":memory:":
-            self._uri = f"file:subgen_mem_{id(self)}?mode=memory&cache=shared"
-            # Hold one connection open so the shared-cache DB persists.
-            self._keepalive = sqlite3.connect(
-                self._uri, uri=True, check_same_thread=False
-            )
-        else:
-            self._uri = None
-            path = Path(self.path)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            # Payloads include proxy credentials; WAL files inherit this mode.
-            path.touch(mode=0o600, exist_ok=True)
-            path.chmod(0o600)
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Payloads include proxy credentials. WAL files inherit this mode.
+        path.touch(mode=0o600, exist_ok=True)
+        path.chmod(0o600)
         with closing(self._connect()) as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
-        if self._uri is not None:
-            conn = sqlite3.connect(self._uri, uri=True, check_same_thread=False)
-        else:
-            conn = sqlite3.connect(self.path)
+        conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
         return conn
-
-    def close(self) -> None:
-        """Release the in-memory keepalive connection (no-op for file stores)."""
-        if self._keepalive is not None:
-            self._keepalive.close()
-            self._keepalive = None
-
-    def __del__(self) -> None:
-        try:
-            self.close()
-        except Exception:
-            pass
 
     def save_subscription(
         self,
