@@ -14,7 +14,7 @@ dependencies = [
     "ffmpeg-progress-yield>=1.1.4",
     "ffmpeg-python>=0.2.0",
     "lxml>=6.2.1",
-    "mineru>=4.4.6",
+    "mineru>=4.5.1",
     "packaging>=26.4",
     "pillow>=13.0.0",
     "pillow-heif>=1.9.0",
@@ -34,7 +34,7 @@ toolkit = "toolkit_cli.main:main"
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
-    "httpx2>=2.18.1",
+    "httpx2>=2.18.2",
     "ruff>=0.17.8",
     "pytest-xdist>=3.9.0",
 ]
