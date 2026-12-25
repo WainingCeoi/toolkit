@@ -349,8 +349,11 @@ def reset_checkout(root: Path, check_idle: Callable[[], None]) -> bool:
                 print("Local configuration and data in these paths will be lost.")
             else:
                 print("  No paths to delete. The local environment will be rebuilt.")
-            approved = input("Type reset to continue: ").strip() == "reset"
-        except EOFError:
+            approved = not input(
+                "Press Enter to delete and rebuild, or Ctrl+C to cancel: "
+            )
+        except (EOFError, KeyboardInterrupt):
+            print()
             approved = False
         if not approved:
             print("Reset cancelled.")

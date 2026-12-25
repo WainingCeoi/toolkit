@@ -47,7 +47,8 @@ test runner and any process holding a local database first. The preview uses
 Git's ignore rules, including local and global exclusions. It can include
 `backend/.env`, SQLite data and saved device settings, dependencies, build output,
 caches, ignored local notes, and editor settings. Make a choice for any nested
-repository in the preview, then type `reset` to approve the listed deletions.
+repository in the preview. Press Enter at the final prompt to approve the listed
+deletions. Ctrl+C or any other input cancels the reset.
 The command rebuilds the dependencies, backend configuration, and local SQLite
 stores, then exits. Tracked files, ordinary untracked files and external
 symlink targets are preserved. Cancellation or a changed preview stops the reset.
