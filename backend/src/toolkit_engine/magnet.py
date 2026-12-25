@@ -54,7 +54,11 @@ def find_unwatched_urls(
             soup = BeautifulSoup(response.text, "lxml")
             on_page_links = soup.find_all("a", rel="bookmark")
 
-            urls = [link.get("href") for link in on_page_links if link.get("href")]
+            urls = [
+                href
+                for link in on_page_links
+                if isinstance(href := link.get("href"), str) and href
+            ]
             if not urls:
                 break  # ran past the last page of results
 

@@ -6,6 +6,7 @@ import os
 import sys
 from contextlib import ExitStack
 from pathlib import Path
+from typing import TypedDict
 
 from .client import Client, CliError, check_output, read_response
 from .openapi import lookup, operations
@@ -37,6 +38,12 @@ def key_value(raw):
     return key, value
 
 
+class _ParserOptions(TypedDict):
+    parents: list[argparse.ArgumentParser]
+    color: bool
+    allow_abbrev: bool
+
+
 def parser():
     address = argparse.ArgumentParser(add_help=False, color=False)
     address.add_argument(
@@ -44,7 +51,7 @@ def parser():
         default=argparse.SUPPRESS,
         help="backend URL (default: TOOLKIT_API_URL or http://127.0.0.1:8000)",
     )
-    common = {"parents": [address], "color": False, "allow_abbrev": False}
+    common = _ParserOptions(parents=[address], color=False, allow_abbrev=False)
     root = argparse.ArgumentParser(
         prog="toolkit",
         description="Drive a running Toolkit backend from the shell.",

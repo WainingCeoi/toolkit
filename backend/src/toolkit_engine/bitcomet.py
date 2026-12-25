@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import requests
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from requests.adapters import HTTPAdapter
 
 CONFIG_PATH = (
     Path.home() / "Library" / "Application Support" / "BitComet" / "BitComet.xml"
@@ -272,7 +273,7 @@ class BitCometClient:
         # Keep off any HTTP proxy; a proxy answers with its own non-JSON error page.
         self._session.trust_env = False
         # requests' default pool is 10 per host; the send window overlaps past that.
-        adapter = requests.adapters.HTTPAdapter(pool_maxsize=20)
+        adapter = HTTPAdapter(pool_maxsize=20)
         self._session.mount("http://", adapter)
         self._session.mount("https://", adapter)
 

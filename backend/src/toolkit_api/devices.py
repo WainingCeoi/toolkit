@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import os
 import sqlite3
 import threading
@@ -102,7 +103,7 @@ class DeviceBook:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def _saved(self) -> list[Device]:
+    def _saved(self) -> builtins.list[Device]:
         try:
             with closing(self._connect()) as conn:
                 rows = conn.execute(
@@ -143,7 +144,7 @@ class DeviceBook:
         )
 
     # --- reads ------------------------------------------------------------
-    def list(self) -> list[Device]:
+    def list(self) -> builtins.list[Device]:
         return [LOCAL, *self._saved()]
 
     def get(self, device_id: str) -> Device:

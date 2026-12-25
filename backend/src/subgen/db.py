@@ -25,9 +25,8 @@ class Store:
 
     def __init__(self, path) -> None:
         self.path = str(path)
-        self._memory = self.path == ":memory:"
         self._keepalive: sqlite3.Connection | None = None
-        if self._memory:
+        if self.path == ":memory:":
             self._uri = f"file:subgen_mem_{id(self)}?mode=memory&cache=shared"
             # Hold one connection open so the shared-cache DB persists.
             self._keepalive = sqlite3.connect(
@@ -46,7 +45,7 @@ class Store:
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
-        if self._memory:
+        if self._uri is not None:
             conn = sqlite3.connect(self._uri, uri=True, check_same_thread=False)
         else:
             conn = sqlite3.connect(self.path)

@@ -61,6 +61,8 @@ def _decode_root(data: bytes) -> tuple[dict, dict[bytes, tuple[int, int]]]:
     i = 1
     while data[i : i + 1] != b"e":
         key, i = _decode(data, i)
+        if not isinstance(key, bytes):
+            raise ValueError("expected a byte string as a torrent dictionary key")
         start = i
         value, i = _decode(data, i)
         out[key] = value

@@ -73,11 +73,12 @@ def test_webpdf_capture_resolves_images_against_the_current_page(
     monkeypatch.setattr(requests.Session, "get", get_image)
     browser = BrowserSession()
     browser.url = first
-    browser._driver = SimpleNamespace(
+    driver = SimpleNamespace(
         current_url=next_chapter,
         page_source='<img class="bi" src="page.png">',
         quit=lambda: None,
     )
+    monkeypatch.setattr(browser, "_driver", driver)
     app_state.browser = browser
     response = client.post("/api/webpdf/capture")
     assert response.status_code == 200

@@ -114,7 +114,7 @@ def test_start_cancel_reports_killed_tasks_as_cancelled(
         def quit(self):
             quit_called.set()
 
-    def fake_run_remux_task(task, progress_state, lock, ff_registry=None):
+    def fake_run_remux_task(task, progress_state, lock, ff_registry):
         title = Path(task["input_video"]).name
         Path(task["output_video"]).write_bytes(b"half a file")
         with lock:

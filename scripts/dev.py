@@ -216,6 +216,8 @@ def is_consumer(pid, cwd):
             "eslint",
             "eslint.js",
         }
+    if program == "ty":
+        return args[:1] == ["check"]
     return program in {"toolkit_api.host", "toolkit", "pytest"} or (
         program == "ruff" and args[:1] in (["check"], ["format"])
     )

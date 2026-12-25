@@ -58,10 +58,15 @@ symlink targets are preserved. Cancellation or a changed preview stops the reset
 Run `make dev` and stop it with **Ctrl-C** to prepare a fresh checkout for testing.
 For setup without launching services, run `(cd backend && uv sync --locked --dev)`
 and `(cd frontend && bun ci)` from the project root.
-Run `make test` for both suites, Ruff lint and formatting, ESLint, TypeScript
-and the frontend build. Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` to
-run one side with its checks. Select paths relative to each package. Use
-pytest's `-k` or `-m` and Bun's `-t` or `--test-name-pattern` for filters.
+Run `make test` for both suites and their code checks. The backend runs Ruff
+lint and formatting checks and uses ty to type-check both `src/` and `tests/`.
+Both ty errors and warnings fail the run. To check Python types alone, run
+`uv run --locked ty check --error-on-warning src tests` from `backend/`.
+The frontend runs ESLint, TypeScript and the build.
+
+Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` to run one side with its checks.
+Select paths relative to each package. Use pytest's `-k` or `-m` and Bun's
+`-t` or `--test-name-pattern` for filters. Filters only narrow the test selection.
 
 ```bash
 make test TEST_SUITE=backend TEST_WORKERS=2 BACKEND_TEST_ARGS='tests/test_cli.py -k gather'

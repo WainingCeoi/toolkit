@@ -8,7 +8,7 @@ import os
 import shutil
 import tempfile
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from glob import escape
 from pathlib import Path
@@ -184,7 +184,7 @@ def _may_hide_workspace_member(
 
 
 @contextmanager
-def stage_uv_workspace(root: Path) -> Iterator[Path]:
+def stage_uv_workspace(root: Path) -> Generator[Path]:
     """Copy working files under a temporary parent, preserving relative paths."""
     root = root.resolve()
     members, exclude = _workspace_members(root)
