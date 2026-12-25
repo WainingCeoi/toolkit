@@ -13,9 +13,9 @@ Run these commands from the project root after installing the
 | `make test` | Run both test suites in parallel, then run code checks and the frontend build. |
 
 Use `make dev PORT=9000 FRONTEND_PORT=5174` to change either port. Both services
-bind to loopback. If a requested port is occupied, choose another port or stop
-the process using it. Bun's API proxy and the backend's development CORS origins
-follow these settings.
+listen on `127.0.0.1`. Bun proxies the UI's API calls to the selected backend
+port. If a requested port is occupied, choose another port or stop the process
+using it. The two ports must differ.
 
 After changing dependencies in `backend/pyproject.toml`, run
 `uv lock --project backend` and commit the updated lockfile with the manifest.
@@ -24,10 +24,9 @@ Both `make dev` and `make init` check the lockfile before preparing dependencies
 With the API running, preview a frontend build locally by running
 `bun run build` and then `bun run preview` from `frontend/`.
 After type checking, the build clears `frontend/dist/` and emits separate
-JavaScript files for the tools. Deploy the whole directory so each tool can
-load when you open it.
-Set `API_PORT` on the preview command if the API uses a port other than 8000.
-Use `bun run preview --port 5174` to preview alongside `make dev`.
+JavaScript files that load as you open each tool.
+To preview alongside `make dev PORT=9000 FRONTEND_PORT=5174`, use
+`bun run preview --port 5175 --api-port 9000`.
 
 `make dev`, `make init`, and the frontend checks in `make test` accept the Bun
 range in [frontend/package.json](../frontend/package.json) (`engines.bun`).
@@ -47,7 +46,8 @@ test runner and any process holding a local database first. The preview uses
 Git's ignore rules, including local and global exclusions. It can include
 `backend/.env`, SQLite data and saved device settings, dependencies, build output,
 caches, ignored local notes, and editor settings. Make a choice for any nested
-repository in the preview, then type `reset` to approve the listed deletions.
+repository in the preview. Press Enter at the final prompt to approve the listed
+deletions. Ctrl+C or any other input cancels the reset.
 The command rebuilds the dependencies, backend configuration, and local SQLite
 stores, then exits. Tracked files, ordinary untracked files and external
 symlink targets are preserved. Cancellation or a changed preview stops the reset.
@@ -57,10 +57,15 @@ symlink targets are preserved. Cancellation or a changed preview stops the reset
 Run `make dev` and stop it with **Ctrl-C** to prepare a fresh checkout for testing.
 For setup without launching services, run `(cd backend && uv sync --locked --dev)`
 and `(cd frontend && bun ci)` from the project root.
-Run `make test` for both suites, Ruff lint and formatting, ESLint, TypeScript
-and the frontend build. Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` to
-run one side with its checks. Select paths relative to each package. Use
-pytest's `-k` or `-m` and Bun's `-t` or `--test-name-pattern` for filters.
+Run `make test` for both suites and their code checks. The backend runs Ruff
+lint and formatting checks and uses ty to type-check both `src/` and `tests/`.
+Both ty errors and warnings fail the run. To check Python types alone, run
+`uv run --locked ty check --error-on-warning src tests` from `backend/`.
+The frontend runs ESLint, TypeScript and the build.
+
+Use `TEST_SUITE=backend` or `TEST_SUITE=frontend` to run one side with its checks.
+Select paths relative to each package. Use pytest's `-k` or `-m` and Bun's
+`-t` or `--test-name-pattern` for filters. Filters only narrow the test selection.
 
 ```bash
 make test TEST_SUITE=backend TEST_WORKERS=2 BACKEND_TEST_ARGS='tests/test_cli.py -k gather'

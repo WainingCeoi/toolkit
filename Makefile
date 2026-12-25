@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 
-PORT ?= 8000
-FRONTEND_PORT ?= 5173
+PORT := 8000
+FRONTEND_PORT := 5173
 TEST_SUITE ?= all
 
 .PHONY: help dev init test
@@ -10,9 +10,9 @@ help:
 	@printf '%s\n' \
 	  'Toolkit' \
 	  '  make help  Show commands and options (the default).' \
-	  '  make dev   Prepare dependencies and start the API and frontend with hot reload.' \
+	  '  make dev   Start the API and frontend on 127.0.0.1 with hot reload.' \
 	  '             uv provides Python. Bun runs the frontend.' \
-	  '             PORT=8000 and FRONTEND_PORT=5173 select the ports.' \
+	  '             make dev PORT=8000 FRONTEND_PORT=5173 uses the default ports.' \
 	  '  make init  Destructive local reset of Git-ignored configuration, data and files.' \
 	  '             Previews changes, requires confirmation, and rebuilds without starting the app.' \
 	  '  make test  Run both test suites in parallel, then lint, type checks and build.' \
@@ -22,8 +22,7 @@ help:
 	  '             TEST_WORKERS=auto|N|0 sizes both pools by capacity, caps them, or runs serially.' \
 	  '             BACKEND_TEST_ARGS="tests/test_cli.py -k gather" filters pytest.' \
 	  '             FRONTEND_TEST_ARGS="src/Layout.test.tsx -t navigation" filters Bun.' \
-	  '  See docs/getting-started.md for setup, docs/development.md for reset and checks,' \
-	  '  and docs/hosting.md for native LAN hosting.'
+	  '  See docs/getting-started.md for setup and docs/development.md for reset and checks.'
 
 dev: export PORT := $(PORT)
 dev: export FRONTEND_PORT := $(FRONTEND_PORT)

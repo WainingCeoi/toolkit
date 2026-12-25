@@ -9,9 +9,12 @@ function port(value: string) {
 
 const [mode, ...args] = Bun.argv.slice(2)
 if (mode !== 'dev' && mode !== 'preview') throw new Error('Expected dev or preview.')
-const { values } = parseArgs({ args, options: { port: { type: 'string', default: '5173' } } })
+const { values } = parseArgs({ args, options: {
+  port: { type: 'string', default: '5173' },
+  'api-port': { type: 'string', default: '8000' },
+} })
 const webPort = port(values.port)
-const apiPort = port(Bun.env.API_PORT || '8000')
+const apiPort = port(values['api-port'])
 if (webPort === apiPort) throw new Error('Frontend and API ports must be different.')
 const preview = mode === 'preview'
 if (preview && !await Bun.file('dist/index.html').exists()) {

@@ -119,8 +119,9 @@ def prepare_backend(work, env, log, workers, args):
     venv = project / ".venv"
     python = venv / "bin" / "python"
     ruff = venv / "bin" / "ruff"
+    ty = venv / "bin" / "ty"
     uv = shutil.which("uv")
-    if not uv or not os.access(python, os.X_OK) or not os.access(ruff, os.X_OK):
+    if not uv or not all(os.access(tool, os.X_OK) for tool in (python, ruff, ty)):
         raise ValueError(f"Backend tools or dependencies are missing. {PREPARE}")
 
     env = dict(env, UV_PROJECT_ENVIRONMENT=str(venv))
@@ -158,10 +159,8 @@ def prepare_backend(work, env, log, workers, args):
     env.update(
         PYTHONPATH=str(source / "src"),
         PYTHONDONTWRITEBYTECODE="1",
-        PYTHON_DOTENV_DISABLED="1",
         PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
         CHECK_REPORTS=str(log.parent),
-        SUB_DB_PATH=str(source / "data" / "sub.db"),
         RUFF_CACHE_DIR=str(work / "cache" / "ruff"),
     )
     test = [
@@ -181,6 +180,10 @@ def prepare_backend(work, env, log, workers, args):
     checks = (
         ("Ruff lint", [ruff, "check", "src", "tests"]),
         ("Ruff formatting", [ruff, "format", "--check", "src", "tests"]),
+        (
+            "ty type check",
+            [ty, "check", "--python", venv, "--error-on-warning", "src", "tests"],
+        ),
     )
     return SuiteChecks(source, env, ("Pytest", test), checks)
 

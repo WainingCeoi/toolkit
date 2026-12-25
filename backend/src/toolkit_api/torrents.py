@@ -175,9 +175,9 @@ class TorrentManager:
         watch = self._watching.get(infohash)
         task = self._task_for(infohash)
 
-        if task is None and watch is None:
-            raise KeyError(infohash)
         if task is None:
+            if watch is None:
+                raise KeyError(infohash)
             # The add is asynchronous, so "not there yet" is normal at first.
             return self._still_waiting(infohash, watch)
 

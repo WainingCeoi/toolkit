@@ -1,7 +1,6 @@
 // The app's only HTTP layer: components call api.*, never fetch.
 
 import type {
-  Category,
   DedupeResult,
   DepApplyResult,
   DownloadedBlob,
@@ -233,7 +232,6 @@ export function retryingLoad<T>(
 }
 
 export const api = {
-  tools: () => request<Category[]>('/tools'),
   health: () => request<Health>('/health'),
   // `packages` shows bundles (a *.photoslibrary) as selectable folders.
   pickFolder: (startDir?: string, packages = false) =>
@@ -313,7 +311,6 @@ export const api = {
   subsHistory: () => request<SubsHistoryItem[]>('/subs/history'),
   subsGet: (id: string) => request<Subscription>(`/subs/${id}`),
   subsDelete: (id: string) => request<null>(`/subs/${id}`, { method: 'DELETE' }),
-  subsQrUrl: (id: string) => `${BASE}/subs/${id}/qr.png`,
   subsDownload: (id: string, target: string) =>
     requestBlob(`/subs/${id}/render?target=${target}`, `subscription-${target}`),
 

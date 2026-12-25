@@ -150,17 +150,6 @@ export interface DepScanResult {
 
 // --- synchronous endpoints ---
 
-export interface Tool {
-  slug: string
-  title: string
-  description: string
-}
-
-export interface Category {
-  name: string
-  tools: Tool[]
-}
-
 export interface Health {
   ok: boolean
   ffmpeg: boolean

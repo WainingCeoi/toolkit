@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from itertools import chain
 from pathlib import Path
-from typing import BinaryIO, Literal, TypedDict
+from typing import IO, Literal, TypedDict
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from .whatsapp_media import archive_media, safe_export_name
@@ -80,7 +80,7 @@ class _Quote(TypedDict):
 
 
 @contextmanager
-def _read_database(db_path: Path | None) -> Iterator[sqlite3.Connection]:
+def _read_database(db_path: Path | None) -> Generator[sqlite3.Connection]:
     try:
         uri = (db_path or DATABASE).expanduser().resolve().as_uri() + "?mode=ro"
         connection = sqlite3.connect(uri, uri=True)
@@ -353,7 +353,7 @@ def _json_safe(value: object) -> object:
 
 
 def write_chat_archive(
-    chat_id: int, destination: BinaryIO, db_path: Path | None = None
+    chat_id: int, destination: IO[bytes], db_path: Path | None = None
 ) -> str:
     """Export one chat as JSONL and media files, returning the ZIP filename."""
     db_path = db_path or DATABASE

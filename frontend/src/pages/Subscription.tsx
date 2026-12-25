@@ -88,13 +88,7 @@ function SubscriptionResult({ result, disabled, onExport }: {
           </div>
         </div>
         {link && <CodeBox key={link[0]} text={link[1]} />}
-        <p className="hint">{t('链接和二维码可用于导入配置，可能包含访问令牌，请勿公开。', 'Use a link or QR code to import the configuration. Keep both private as they may contain an access token.')}</p>
-        <details className="expander">
-          <summary>{t('显示订阅二维码 · Raw / Shadowrocket', 'Show QR code · Raw / Shadowrocket')}</summary>
-          <div className="body">
-            <img src={api.subsQrUrl(result.sub_id)} width={200} alt={t('Raw 订阅二维码', 'Raw subscription QR code')} />
-          </div>
-        </details>
+        <p className="hint">{t('订阅链接仅供本机客户端使用。更新订阅时请保持 Toolkit 运行。', 'These links work on this Mac. Keep Toolkit running while your client refreshes the subscription.')}</p>
         <div className="row">
           {formats.map(({ target, label, ext }) => (
             <Button key={target} disabled={disabled} onClick={() => onExport(target)}>

@@ -89,14 +89,16 @@ def _api_error(response: requests.Response) -> CliError:
 
 
 class Client:
-    def __init__(self, base_url: str):
-        self.base_url = base_url.rstrip("/")
+    def __init__(self, port: int):
+        self.port = port
+        self.session = requests.Session()
+        self.session.trust_env = False
 
     @contextmanager
     def request(self, method: str, path: str, *, timeout=(5, None), **kwargs):
-        url = self.base_url + path
+        url = f"http://127.0.0.1:{self.port}{path}"
         try:
-            response = requests.request(
+            response = self.session.request(
                 method,
                 url,
                 stream=True,
@@ -136,7 +138,7 @@ class Client:
             )
         deadline = None if timeout is None else time.monotonic() + timeout
         resume = shlex.join(
-            ["toolkit", "--api-url", self.base_url, "job", "wait", job_id]
+            ["toolkit", "--port", str(self.port), "job", "wait", job_id]
         )
         expired = f"Timed out waiting for job {job_id}. Resume with {resume}"
         path = f"/api/jobs/{quote(job_id, safe='')}"

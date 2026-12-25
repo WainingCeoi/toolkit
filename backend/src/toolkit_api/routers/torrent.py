@@ -265,7 +265,7 @@ def test_device(payload: DeviceTestIn, book: DevicesDep) -> DeviceTestOut:
             password=password,
             timeout=REMOTE_TIMEOUT,
             # Same persisted id as other connections: a fresh id pairs a new device.
-            device_id_file=app_state.data_dir() / "bitcomet-device-id",
+            device_id_file=app_state.DATA_DIR / "bitcomet-device-id",
         )
     except BitCometError as exc:
         return DeviceTestOut(ok=False, detail=str(exc))

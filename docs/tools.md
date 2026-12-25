@@ -58,14 +58,27 @@ The first conversion can take longer while MinerU downloads its models.
 The converter uses MinerU 4's local parsing tiers: Standard by default for PDFs
 and images, or native Flash parsing for Office files. Basic uses smaller OCR,
 table, and formula models; Advanced spends more time on difficult layouts.
-To hide Doc to Markdown, set `TOOLKIT_DISABLED_TOOLS=doc-to-markdown` in
-`backend/.env` and restart Toolkit.
 
 ## Magnet Scraper
 
 Configure automatic magnet scraping in **磁链采集 → 采集设置**. Set the
-source website and last watched video URL, then save. Changes apply immediately
-and are saved to `backend/.env`; automatic runs keep the stopping point updated.
+source website and last watched video URL, then save. Changes apply immediately.
+The scraper reads and saves only `WEBSITE_URL` and `CUTOFF_VIDEO` in
+`backend/.env`. See the [example](../backend/.env.example) for both URLs.
+Successful automatic runs advance the stopping point.
+
+## Optimized-IP Subscription
+
+Copy a subscription link into a client on this Mac. Links use `127.0.0.1`
+and the current API port. Keep Toolkit running for refreshes. If you change
+the port, load the saved subscription from history to copy the new link.
+You can also export Raw, Clash or Surge files. Keep them private because
+they include the node credentials.
+
+## Torrent Downloader
+
+Use the local BitComet installation or select a saved BitComet device such
+as a NAS. Toolkit sends the task to the selected device from this Mac.
 
 ## Dependency Upgrader
 

@@ -349,7 +349,7 @@ class FakeBitComet:
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *args):  # keep pytest output clean
+            def log_message(self, format, *args):  # keep pytest output clean
                 pass
 
             def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler's API

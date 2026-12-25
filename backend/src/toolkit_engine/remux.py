@@ -1,9 +1,11 @@
 """Remux Processor engine: parallel, lossless ffmpeg stream-copy remuxing."""
 
 import threading
+from collections.abc import Generator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing
 from pathlib import Path
+from typing import cast
 
 import ffmpeg
 from ffmpeg_progress_yield import FfmpegProgress
@@ -57,7 +59,8 @@ def run_remux_task(task, progress_state, lock, ff_registry=None):
             task["sub_lang"],
         )
         ff = FfmpegProgress(cmd)
-        updates = ff.run_command_with_progress()
+        # The library declares Iterator, but yields from a generator with close().
+        updates = cast(Generator[float], ff.run_command_with_progress())
         initial_progress = next(updates)
         # The progress library drops its Popen reference without closing pipes.
         # Retain it before publishing ff to the cancellation thread; close the

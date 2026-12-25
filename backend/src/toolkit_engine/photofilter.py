@@ -397,7 +397,7 @@ def summary(result: Result, rules: list[Rule]) -> dict:
         {"rule": pattern, "files": len(rels), "bytes": size(rels)}
         for pattern, rels in by_rule.items()
     ]
-    rows.sort(key=lambda row: -row["bytes"])
+    rows.sort(key=lambda row: row["bytes"], reverse=True)
     return {
         "kept": {"files": len(p.keep), "bytes": size(p.keep)},
         "excluded": {"files": len(p.excluded), "bytes": size(p.excluded)},

@@ -150,12 +150,18 @@ class BrowserSession:
     @property
     def current_url(self) -> str | None:
         """Where Chrome is now: the user may have navigated since open()."""
+        if self._driver is None:
+            return self.url
         return self._driver.current_url or self.url
 
     def page_source(self) -> str:
+        if self._driver is None:
+            raise RuntimeError("No browser session is open.")
         return self._driver.page_source
 
     def quit(self) -> None:
+        if self._driver is None:
+            return
         try:
             self._driver.quit()
         except Exception:

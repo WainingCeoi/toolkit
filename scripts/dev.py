@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import fcntl
 import http.client
-import json
 import os
 import re
 import shutil
 import signal
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -26,11 +26,8 @@ FRONTEND = ROOT / "frontend"
 ENV_FILE = BACKEND / ".env"
 TEMPLATE = BACKEND / ".env.example"
 PYTHON = BACKEND / ".venv/bin/python"
-DEFAULT_DB = BACKEND / "data/sub.db"
+DATA_DIR = BACKEND / "data"
 LOOPBACK = "127.0.0.1"
-# ports.free_port only uses the standard library. Check ports before uv sync.
-sys.path.insert(0, str(BACKEND / "src"))
-from toolkit_api.ports import free_port  # noqa: E402
 
 
 @contextmanager
@@ -165,8 +162,13 @@ def port_from_env(name):
 
 def check_port(name, port):
     try:
-        free_port(LOOPBACK, port, tries=1)
-    except SystemExit as exc:
+        with socket.socket() as probe:
+            # Match Uvicorn's reuse of a port still in TIME_WAIT. A bind alone
+            # can succeed on macOS even if another process is listening.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((LOOPBACK, port))
+            probe.listen()
+    except OSError as exc:
         raise RuntimeError(
             f"{LOOPBACK}:{port} is unavailable. Choose another {name}."
         ) from exc
@@ -216,7 +218,9 @@ def is_consumer(pid, cwd):
             "eslint",
             "eslint.js",
         }
-    return program in {"toolkit_api.host", "toolkit", "pytest"} or (
+    if program == "ty":
+        return args[:1] == ["check"]
+    return program in {"toolkit", "pytest"} or (
         program == "ruff" and args[:1] in (["check"], ["format"])
     )
 
@@ -263,49 +267,9 @@ def check_idle():
                 )
 
 
-def development_env(frontend_port):
-    env = os.environ.copy()
-    env.pop("SUB_DB_PATH", None)
-    settings = run(
-        [
-            PYTHON,
-            "-I",
-            "-c",
-            "import json; from dotenv import dotenv_values; "
-            "settings = dotenv_values('.env'); "
-            "print(json.dumps({k: settings.get(k) "
-            "for k in ('SUB_DB_PATH', 'APP_CORS_ORIGINS')}))",
-        ],
-        cwd=BACKEND,
-        env=env,
-        capture=True,
-    )
-    config = json.loads(settings.stdout)
-    raw_path = config.get("SUB_DB_PATH") or str(DEFAULT_DB)
-    # Resolve relative paths from backend/, matching the native launcher.
-    database = Path(os.path.abspath(BACKEND / raw_path))
-    if (
-        raw_path == ":memory:"
-        or not database.is_relative_to(ROOT)
-        or any(part.casefold() == ".git" for part in database.relative_to(ROOT).parts)
-    ):
-        raise RuntimeError(
-            "backend/.env SUB_DB_PATH must name a SQLite file inside the checkout. "
-            "See docs/hosting.md for native hosting with an external data path."
-        )
-    check_databases(database)
-    env["SUB_DB_PATH"] = str(database)
-    origins = [f"http://{host}:{frontend_port}" for host in (LOOPBACK, "localhost")]
-    custom_origins = (config.get("APP_CORS_ORIGINS") or "").split(",")
-    env["APP_CORS_ORIGINS"] = ",".join(
-        dict.fromkeys([*origins, *filter(None, map(str.strip, custom_origins))])
-    )
-    return env
-
-
-def check_databases(database):
-    require_local_path(database.parent, directory=True)
-    for path in {database, database.with_name("torrents.db")}:
+def check_databases():
+    require_local_path(DATA_DIR, directory=True)
+    for path in (DATA_DIR / "sub.db", DATA_DIR / "torrents.db"):
         require_local_path(path)
         for suffix in ("-wal", "-shm", "-journal"):
             require_local_path(path.with_name(path.name + suffix))
@@ -323,21 +287,20 @@ def check_databases(database):
                 raise RuntimeError(
                     f"Unsupported SQLite schema version in {path.relative_to(ROOT)}."
                 )
-    require_local_path(database.with_name("bitcomet-device-id"))
+    require_local_path(DATA_DIR / "bitcomet-device-id")
 
 
 def initialize_databases():
-    check_databases(DEFAULT_DB)
+    check_databases()
     run(
         [
             PYTHON,
             "-I",
             "-c",
-            "import sys; from pathlib import Path; from subgen.db import Store; "
+            "from subgen.db import Store; "
             "from toolkit_api.devices import DeviceBook; "
-            "db = Path(sys.argv[1]); Store(db).close(); "
-            "DeviceBook(db.with_name('torrents.db'))",
-            DEFAULT_DB,
+            "from toolkit_api.state import DATA_DIR; "
+            "Store(DATA_DIR / 'sub.db'); DeviceBook(DATA_DIR / 'torrents.db')",
         ],
         cwd=BACKEND,
     )
@@ -347,10 +310,8 @@ def initialize_databases():
 def services():
     children = {}
 
-    def start(name, args, cwd, env):
-        children[name] = subprocess.Popen(
-            args, cwd=cwd, env=env, start_new_session=True
-        )
+    def start(name, args, cwd):
+        children[name] = subprocess.Popen(args, cwd=cwd, start_new_session=True)
 
     try:
         yield children, start
@@ -392,7 +353,7 @@ def dev():
     check_port("PORT", api_port)
     check_port("FRONTEND_PORT", frontend_port)
     prepare(preparation_options())
-    env = development_env(frontend_port)
+    check_databases()
     # Recheck after dependency preparation, which can take a while on first use.
     check_port("PORT", api_port)
     check_port("FRONTEND_PORT", frontend_port)
@@ -408,20 +369,27 @@ def dev():
                 "--reload",
                 "--host",
                 LOOPBACK,
+                "--no-proxy-headers",
                 "--port",
                 str(api_port),
                 "--log-level",
                 "warning",
             ],
             BACKEND,
-            env,
         )
         wait_ready(children, api_port, "/api/health")
         start(
             "Bun",
-            ["bun", "run", "dev", "--port", str(frontend_port)],
+            [
+                "bun",
+                "run",
+                "dev",
+                "--port",
+                str(frontend_port),
+                "--api-port",
+                str(api_port),
+            ],
             FRONTEND,
-            {**env, "API_PORT": str(api_port)},
         )
         wait_ready(children, frontend_port, "/")
         wait_ready(children, frontend_port, "/api/health")

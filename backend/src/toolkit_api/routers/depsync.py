@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -44,7 +44,7 @@ def _root_key(folder: str) -> str:
 @contextmanager
 def _exclusive_root(
     root: str, manifests: Iterable[depsync.Manifest]
-) -> Iterator[dict[depsync.Manifest, set[Path]]]:
+) -> Generator[dict[depsync.Manifest, set[Path]]]:
     roots = {root}
     locks = {}
     for manifest in manifests:

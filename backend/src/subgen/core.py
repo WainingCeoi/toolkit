@@ -82,7 +82,7 @@ def _decode_hash_name(fragment: str) -> str:
         return raw
 
 
-def _format_host_for_url(host: str) -> str:
+def _format_host_for_url(host: str | None) -> str:
     h = str(host)
     if ":" in h and not h.startswith("["):
         return f"[{h}]"
@@ -347,7 +347,7 @@ def parse_preferred_endpoints(input_text: str) -> dict:
 
 
 # --- expansion ---
-def _build_node_name(base_name: str, suffix: str) -> str:
+def _build_node_name(base_name: str | None, suffix: str) -> str:
     clean_base = str(base_name or "").strip() or "node"
     clean_suffix = str(suffix or "").strip()
     return f"{clean_base} | {clean_suffix}" if clean_suffix else clean_base
@@ -615,7 +615,7 @@ def render_clash_subscription(nodes: list[dict]) -> str:
     )
 
 
-def _sanitize_surge_name(name: str) -> str:
+def _sanitize_surge_name(name: str | None) -> str:
     # "," and "=" are Surge field delimiters; swap them for full-width forms.
     return (
         str(name or "proxy")

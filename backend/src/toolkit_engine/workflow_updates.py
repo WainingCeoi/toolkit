@@ -55,15 +55,19 @@ def _fields(node: yaml.Node | None) -> dict[str, yaml.Node]:
     return fields
 
 
-def _literal(text: str, node: yaml.Node) -> str:
-    if isinstance(node, yaml.ScalarNode) and node.style in (None, "'", '"'):
+def _literal(text: str, node: yaml.Node) -> tuple[str, int, int]:
+    """Return the literal, where its value starts and where a comment can follow."""
+    if (
+        isinstance(node, yaml.ScalarNode)
+        and node.style in (None, "'", '"')
+        and node.start_mark is not None
+        and node.end_mark is not None
+    ):
         quote = node.style or ""
-        if (
-            text[node.start_mark.index : node.end_mark.index]
-            == quote + node.value + quote
-        ):
-            return node.value
-    return ""
+        start, end = node.start_mark.index, node.end_mark.index
+        if text[start:end] == quote + node.value + quote:
+            return node.value, start + len(quote), end
+    return "", 0, 0
 
 
 def _pins(
@@ -76,8 +80,10 @@ def _pins(
     workflow = _fields(yaml.compose(text, Loader=yaml.BaseLoader))
     for job, config in _fields(workflow["jobs"]).items():
         fields = _fields(config)
-        if "uses" in fields and not _literal(text, fields["uses"]).startswith("./"):
-            warnings.append(f"jobs.{job}.uses: unsupported action reference")
+        if "uses" in fields:
+            target, _, _ = _literal(text, fields["uses"])
+            if not target.startswith("./"):
+                warnings.append(f"jobs.{job}.uses: unsupported action reference")
         steps = fields.get("steps")
         if steps is None:
             continue
@@ -91,7 +97,7 @@ def _pins(
             uses = step.get("uses")
             if uses is None:
                 continue
-            literal = _literal(text, uses)
+            literal, start, end = _literal(text, uses)
             if literal.startswith(("./", "docker://")):
                 continue
             action = _ACTION.fullmatch(literal)
@@ -100,9 +106,8 @@ def _pins(
                 continue
             name, ref = action.groups()
             if _VERSION.fullmatch(ref) or _SHA.fullmatch(ref):
-                start = uses.start_mark.index + bool(uses.style) + action.start(2)
-                comment = _COMMENT.match(text, uses.end_mark.index)
-                yield _Pin(name, f"{at}.uses", ref, start, comment)
+                comment = _COMMENT.match(text, end)
+                yield _Pin(name, f"{at}.uses", ref, start + action.start(2), comment)
             else:
                 warnings.append(f"{at}.uses: unsupported action reference")
 
@@ -110,19 +115,17 @@ def _pins(
             setup = _SETUP.get(name.lower())
             if setup and setup[1] in inputs:
                 tool, key = setup
-                node = inputs[key]
-                value = _literal(text, node)
+                value, start, _ = _literal(text, inputs[key])
                 table = f"{at}.with.{key}"
                 if _VERSION.fullmatch(value):
-                    yield _Pin(
-                        tool, table, value, node.start_mark.index + bool(node.style)
-                    )
+                    yield _Pin(tool, table, value, start)
                 else:
                     warnings.append(f"{table}: dynamic or unsupported version")
             elif source := _FILES.get(name.lower()):
                 key, expected = source
                 if key in inputs:
-                    file = root / _literal(text, inputs[key])
+                    filename, _, _ = _literal(text, inputs[key])
+                    file = root / filename
                     if file.name != expected or file not in pin_files:
                         warnings.append(f"{at}.with.{key}: unsupported version file")
 

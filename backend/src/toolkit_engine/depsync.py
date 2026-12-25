@@ -328,7 +328,7 @@ def find_manifests(
 ) -> tuple[list[Manifest], str | None]:
     """Find eligible targets and optionally collect workflow version sources."""
     base, err = _validate_folder(folder)
-    if err:
+    if base is None:
         return [], err
     base = base.resolve()  # git reports realpaths; a symlinked root must still match
     try:
@@ -1269,7 +1269,7 @@ def _write_result(manifest: Manifest) -> dict:
 
 
 def _reviewed_uv_bumps(path: Path, preview: dict) -> list[Bump]:
-    versions = {
+    versions: dict[str, str] = {
         canonicalize_name(bump["name"]): bump["new"].removeprefix(">=")
         for bump in preview["bumps"]
     }

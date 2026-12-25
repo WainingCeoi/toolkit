@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx2
 import pytest
@@ -34,10 +35,10 @@ def pytest_configure(config):
     for setting in tuple(os.environ):
         if setting.startswith("GIT_") or setting.lower().endswith("_proxy"):
             environment.delenv(setting)
-    environment.setenv("PYTHON_DOTENV_DISABLED", "1")
-    environment.setenv("APP_STATIC_DIR", str(root / "dist"))
-    environment.setenv("SUB_DB_PATH", str(root / "sub.db"))
-    environment.setenv("TOOLKIT_DISABLED_TOOLS", "")
+    environment.delenv("WEBSITE_URL", raising=False)
+    environment.delenv("CUTOFF_VIDEO", raising=False)
+    environment.setattr("toolkit_engine.magnet.ENV_PATH", root / ".env")
+    environment.setattr("toolkit_api.state.DATA_DIR", root / "data")
     environment.setenv("GIT_CONFIG_NOSYSTEM", "1")
     # Fixtures can live under this checkout when TMPDIR is set by make test.
     base_temp = config.getoption("basetemp")
@@ -46,31 +47,30 @@ def pytest_configure(config):
 
 
 @pytest.fixture
-def save_folder(tmp_path):
-    folder = tmp_path / "Downloads"
-    folder.mkdir()
-    return folder
-
-
-@pytest.fixture
-def bitcomet_save_folders(save_folder):
-    return [str(save_folder)]
-
-
-@pytest.fixture
-def device_id_file(tmp_path):
-    return tmp_path / "bitcomet-device-id"
-
-
-@pytest.fixture
-def fake(bitcomet_save_folders):
+def fake(tmp_path):
     from fake_bitcomet import FakeBitComet
 
-    server = FakeBitComet(save_folders=bitcomet_save_folders)
+    server = FakeBitComet(save_folders=[str(tmp_path / "Downloads")])
     try:
         yield server
     finally:
         server.stop()
+
+
+@pytest.fixture
+def torrent_client(client, app_state, fake, tmp_path, monkeypatch):
+    from toolkit_api.state import build_torrent_manager
+    from toolkit_engine import bitcomet
+
+    # Keep pairing data and the default download folder inside this test.
+    monkeypatch.setattr("toolkit_api.state.DATA_DIR", tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    credentials = bitcomet.Credentials(
+        fake.username, fake.password, urlsplit(fake.url).port
+    )
+    monkeypatch.setattr(bitcomet, "read_credentials", lambda path: credentials)
+    app_state.torrents = build_torrent_manager()
+    return client
 
 
 @pytest.fixture
@@ -99,5 +99,7 @@ def client(app_state):
     from toolkit_api.main import create_app
 
     app = create_app(state=app_state)
-    with TestClient(app) as test_client:
+    with TestClient(
+        app, base_url="http://127.0.0.1:9123", client=("127.0.0.1", 50000)
+    ) as test_client:
         yield test_client

@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request
+
+from subgen.db import Store
 
 from .artifacts import ArtifactStore
 from .devices import DeviceBook
 from .jobs import JobRegistry
 from .purgescans import PurgeScans
 from .state import AppState
+from .torrents import TorrentManager
 
 
 def get_state(request: Request) -> AppState:
@@ -25,11 +29,11 @@ def get_artifacts(request: Request) -> ArtifactStore:
     return request.app.state.state.artifacts
 
 
-def get_store(request: Request):
+def get_store(request: Request) -> Store:
     return request.app.state.state.store
 
 
-def get_torrents(request: Request):
+def get_torrents(request: Request) -> Iterator[TorrentManager]:
     """Yield the current TorrentManager; the last user of a replaced one closes it."""
     state = request.app.state.state
     with state.torrents_lock:
@@ -70,7 +74,7 @@ def get_purge_scans(request: Request) -> PurgeScans:
 StateDep = Annotated[AppState, Depends(get_state)]
 JobsDep = Annotated[JobRegistry, Depends(get_jobs)]
 ArtifactsDep = Annotated[ArtifactStore, Depends(get_artifacts)]
-StoreDep = Annotated[object, Depends(get_store)]
-TorrentsDep = Annotated[object, Depends(get_torrents)]
+StoreDep = Annotated[Store, Depends(get_store)]
+TorrentsDep = Annotated[TorrentManager, Depends(get_torrents)]
 DevicesDep = Annotated[DeviceBook, Depends(get_devices)]
 PurgeScansDep = Annotated[PurgeScans, Depends(get_purge_scans)]

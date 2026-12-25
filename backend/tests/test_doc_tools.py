@@ -27,81 +27,52 @@ def write_mineru_output(cmd, files=None):
             document.writestr(name, content)
 
 
-DOCUMENT_XML = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:body>
-    <w:p>
-      <w:ins w:id="1" w:author="a">
-        <w:r><w:t>inserted text</w:t></w:r>
-      </w:ins>
-      <w:del w:id="2" w:author="a">
-        <w:r><w:delText>deleted text</w:delText></w:r>
-      </w:del>
-      <w:r><w:t>plain text</w:t></w:r>
-    </w:p>
-  </w:body>
-</w:document>
-"""
-
-SETTINGS_XML = b"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:trackChanges/>
-</w:settings>
-"""
-
-
-def make_docx(path):
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("word/document.xml", DOCUMENT_XML)
-        z.writestr("word/settings.xml", SETTINGS_XML)
-    return path
-
-
-def test_clean_docx_accepts_insertions_drops_deletions_and_trackchanges(tmp_path):
-    src = make_docx(tmp_path / "src.docx")
-    dst = tmp_path / "clean.docx"
-    docpdf.clean_docx(src, dst)
-
-    with zipfile.ZipFile(dst) as z:
-        doc = etree.fromstring(z.read("word/document.xml"))
-        settings = etree.fromstring(z.read("word/settings.xml"))
-
-    tags = {el.tag for el in doc.iter()}
-    assert docpdf._w("ins") not in tags
-    assert docpdf._w("del") not in tags
-    texts = [el.text for el in doc.iter(docpdf._w("t"))]
-    assert "inserted text" in texts
-    assert "plain text" in texts
-    assert b"deleted text" not in etree.tostring(doc)
-    assert docpdf._w("trackChanges") not in {el.tag for el in settings.iter()}
-
-
-STRUCTURAL_DELETIONS_XML = f"""<w:document xmlns:w="{docpdf.W}"><w:body>
+def test_clean_docx_accepts_text_and_structural_revisions(tmp_path):
+    src, dst = tmp_path / "src.docx", tmp_path / "clean.docx"
+    namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    with zipfile.ZipFile(src, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            f"""
+<w:document xmlns:w="{namespace}"><w:body>
   <w:p>
-    <w:pPr><w:rPr><w:del w:id="1"/></w:rPr></w:pPr>
+    <w:ins w:id="1"><w:r><w:t>inserted</w:t></w:r></w:ins>
+    <w:del w:id="2"><w:r><w:delText>deleted</w:delText></w:r></w:del>
+    <w:r><w:t>plain</w:t></w:r>
+  </w:p>
+  <w:p>
+    <w:pPr><w:rPr><w:del w:id="3"/></w:rPr></w:pPr>
     <w:r><w:t>first</w:t></w:r>
   </w:p>
   <w:p><w:r><w:t>second</w:t></w:r></w:p>
   <w:tbl>
     <w:tr>
-      <w:trPr><w:del w:id="2"/></w:trPr>
+      <w:trPr><w:del w:id="4"/></w:trPr>
       <w:tc><w:p><w:r><w:t>gone</w:t></w:r></w:p></w:tc>
     </w:tr>
     <w:tr><w:tc><w:p><w:r><w:t>kept</w:t></w:r></w:p></w:tc></w:tr>
   </w:tbl>
-</w:body></w:document>""".encode()
+</w:body></w:document>""",
+        )
+        archive.writestr(
+            "word/settings.xml",
+            f'<w:settings xmlns:w="{namespace}"><w:trackChanges/></w:settings>',
+        )
 
+    docpdf.clean_docx(src, dst)
+    with zipfile.ZipFile(dst) as archive:
+        doc = etree.fromstring(archive.read("word/document.xml"))
+        settings = etree.fromstring(archive.read("word/settings.xml"))
 
-def test_flatten_revisions_merges_deleted_marks_and_drops_deleted_rows():
-    root = etree.fromstring(STRUCTURAL_DELETIONS_XML)
-    docpdf._flatten_revisions(root)
-
+    assert not doc.findall(".//{*}ins") and not doc.findall(".//{*}del")
+    assert not settings.findall(".//{*}trackChanges")
+    assert len(doc.findall(".//{*}tr")) == 1
+    assert b"deleted" not in etree.tostring(doc)
     paragraphs = [
-        "".join(t.text or "" for t in p.iter(docpdf._w("t")))
-        for p in root.iter(docpdf._w("p"))
+        "".join(t.text or "" for t in p.findall(".//{*}t"))
+        for p in doc.findall(".//{*}p")
     ]
-    assert paragraphs == ["firstsecond", "kept"]
-    assert len(list(root.iter(docpdf._w("tr")))) == 1
+    assert paragraphs == ["insertedplain", "firstsecond", "kept"]
 
 
 def test_docmd_convert_batch_sanitizes_traversal_filename(monkeypatch):
